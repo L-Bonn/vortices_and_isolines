@@ -1,0 +1,14 @@
+#!/bin/bash
+#SBATCH --job-name=pgrf
+#SBATCH --partition=astro3_short
+#SBATCH --nodes=1
+#SBATCH --mem=24G
+#SBATCH --account=astro
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=32
+export SRUN_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK
+
+
+echo "starting now"
+
+srun /groups/astro/rsx187/miniconda3/bin/python makepolargrf.py

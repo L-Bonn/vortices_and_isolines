@@ -9,4 +9,4 @@
 export SRUN_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK
 
 
-srun /groups/astro/rsx187/anaconda3/bin/python vorticity_maker.py >> binaryfieldout/slurm-$SLURM_JOB_ID.out
+srun /groups/astro/rsx187/miniconda3/bin/python vorticity_maker.py >> binaryfieldout/slurm-$SLURM_JOB_ID.out

@@ -9,4 +9,4 @@
 export SRUN_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK
 
 
-srun /groups/astro/rsx187/anaconda3/bin/python make_power_spectrum.py 
+srun /groups/astro/rsx187/miniconda3/bin/python make_power_spectrum.py 

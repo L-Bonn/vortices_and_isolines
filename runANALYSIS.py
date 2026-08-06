@@ -623,48 +623,15 @@ if __name__ == '__main__':
     #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/olgadata/isc_test181920_ss/*/*')
     #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/sle_TM/active_fluid_BigSim/active_fluid_alpha/*')
     #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/sle_TM/active_fluid_2048Sim_Vort/*')
-
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/olgadata/PIVlab_16*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/active_fluid/active_fluid_alpha/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/lakshmi/*/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/isc_olgadata/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/olgadata_tol/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/isc_olgadata_tol/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/olgadata_ntol/*')#sashaMT
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/sashaMT/*')#
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/iscolgadata_ntol/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/polar/iscL2048/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/polar/*/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/grf_2powers/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/mito/*/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/polar/L2048_gam2_isc/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/polar/L2048_gam2/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/polar/test_polar_tt_isc/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/simon_data/*/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/q1_sample/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/q_sample_isc/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/uq_scanq_isc/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/uq_scanq0.05_isc/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/uq_scanq0.*/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/uq_scanq0.1_fss/*3000*')#uq_scanq0.1_xi2
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/uq_scanq0.1_xi2/*')#uq_scanq0.1_xi2
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/backofen/iscAllForcingsFromPaper/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/simon_data/isc_nematic_simulation2048/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/simon_data/nematic_simulation2048/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/{type_anal}data/polar/warm_L2048_gam2/*')
-    names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/spp/*') 
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/grf3/tianxiangTT/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/pressuredata/colloids_sourav/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/varunBactTurbv2/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/Valeriia_tracking/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/smukherjee/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/smukherjee_isc/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/mitomyocinC/*/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/lemma2019/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/deffree_initaligned/*')
-    #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/hillebrand/*')
     #names = glob.glob(f'/lustre/astro/rsx187/isolinescalingdata/vorticitydata/q_scan/*')
-
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/hillebrand_long/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/grf_difference/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/warm_L2048_gam2/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/juliapolar/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/Self_Propulsion_Bacteria/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfgiomi/*")
+    names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin_grf/*")
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/wensink2012/3d_data_piv/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/data-nematic')
     #names = glob.glob('/groups/astro/adoostmo/projects/SLE/data-nematic/')
@@ -672,11 +639,9 @@ if __name__ == '__main__':
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/Stress_Density_PIV_Tracking/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/guangyin/Oxygen_induced_turbulence_transision/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/guangyin/Antibiotic_Induced_Turbulence_Transition/*')
-
-    #names = ['/lustre/astro/rsx187/isolinescalingdata/vorticitydata/test_rem_loops_and_isc/critical_percolation_remove_loops_isc/']
-    #names = ['/lustre/astro/rsx187/isolinescalingdata/vorticitydata/test_rem_loops_and_isc/critical_percolation_isc/']
+    #names = glob.glob('/lustre/astro/kpr279/HyperUniformityStudy/*')
+    #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/simon_K_scan/*')
     #names = ["/lustre/astro/rsx187/isolinescalingdata/vorticitydata/critical_percolation/"]
-
     # checks and cleaning
     assert len(names)>0, f'0 names: {names}'
     names = [name for name in names if 'README' not in name]
@@ -691,14 +656,6 @@ if __name__ == '__main__':
         assert 'isc' not in names[0], f'isc in chosen files but do_inverse_schwarz_christoffel=False!, filename: {names[0]}'
     #assert not do_inverse_schwarz_christoffel and not 'isc' in names[0], 
     #choosing specific files
-    #names = [name for name in names if '2048' in name]
-    #names = [name for name in names if 'counter_0' in name]
-  #   choice = ['z0.001params', 'z0.1params', 'z1.2params', 'z0.0005params', 'z0.3params', 'z1.0params',
-  # 'z0.003params', 'z0.05params', 'z1.1params', 'z0.2params',
-  # 'z0.002params', 'z0.9params', 'z0.005params', 'z0.5params', 'z0.0001params',
-  # 'z0.8params', 'z0.02params', 'z0.4params', 'z5e-05params',
-  # 'z0.7params', 'z0.01params', 'z0.007params', 'z1e-05params', 'z0.6params', 'z0.0002params']
-  #   names = [name for name in names if name.split('/')[-1] in choice]
 
     FOLDER = names
     print("folders:", FOLDER, flush=True)

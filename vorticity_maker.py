@@ -1,10 +1,11 @@
 import numpy as np
+import sys
+sys.path.append('/groups/astro/rsx187/massPy')
 import massPy as mp
 import matplotlib.pyplot as plt
 from shutil import copyfile
 from pathlib import Path
 import glob
-import sys
 import os
 import json
 from multiprocessing import Pool
@@ -107,9 +108,11 @@ print(f"overwrite: {overwrite}, scalarjson: {scalarjson}", flush=True)
 #folder = "deffree_initaligned/"
 #folder = "polar/testgam"
 folder = "polar/warm_L2048_gam2"
+folder = "Self_Propulsion_Bacteria"
 
 datapath = f'/lustre/astro/rsx187/mmout/{folder}/*'
 datapath = f'/lustre/astro/rsx187/{folder}/*'
+datapath = f'/lustre/astro/nielsdg/{folder}/*'
 #datapath = f'/lustre/astro/kpr279/{folder}/*'
 
 

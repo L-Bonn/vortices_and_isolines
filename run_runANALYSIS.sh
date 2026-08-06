@@ -1,8 +1,8 @@
 #!/bin/bash
 #SBATCH --job-name=ANAL
-#SBATCH --partition=astro2_short
+#SBATCH --partition=astro3_long
 #SBATCH --nodes=1
-#SBATCH --mem=150G
+#SBATCH --mem=250G
 #SBATCH --account=astro
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32

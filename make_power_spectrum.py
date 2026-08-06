@@ -1,17 +1,43 @@
 import numpy as np
 import sys 
 
-#sys.path.append('/groups/astro/rsx187/massPynpz')
 import glob
-#import massPynpz as mp
-import massPy as mp
+
 from multiprocessing import Pool
 import pickle
 import copy
 import os
 from random import shuffle
+from scipy.stats import binned_statistic
+
+def power_spectrum2D(image, logbin=False):
+    
+    npix = image.shape[0]
+    assert image.shape[0] == image.shape[1]
+    fourier_image = np.fft.fft2(image)
+    fourier_amplitudes = np.abs(fourier_image)**2 # same as x*x^+
+    kfreq = np.fft.fftfreq(npix) * npix
+    kfreq2D = np.meshgrid(kfreq, kfreq)
+    
+    
+    knrm = np.sqrt(kfreq2D[0]**2 + kfreq2D[1]**2)
+    knrm = knrm.flatten()
+    fourier_amplitudes = fourier_amplitudes.flatten()
+    
+    if logbin:
+        kbins = np.linspace(np.log(0.5), np.log(npix//2+1), num=int(npix/10))
+        kvals = np.exp(0.5 * (kbins[1:] + kbins[:-1])) # maybe adjust for log plot?
+        kbins = np.exp(kbins)
+    else:
+        kbins = np.arange(0.5, npix//2+1, 1.)
+        kvals = 0.5 * (kbins[1:] + kbins[:-1]) # maybe adjust for log plot?
 
 
+    Abins, _, _ = binned_statistic(knrm, fourier_amplitudes, statistic = "mean", bins = kbins)
+    #Abins, _, _ = binned_statistic(knrm, fourier_amplitudes, statistic = "sum", bins = kbins)
+    #Abins *= np.pi * (kbins[1:]**2 - kbins[:-1]**2)
+    
+    return kvals, Abins
 
 def vortchanger(vort, func=''):
     match func:
@@ -22,49 +48,40 @@ def vortchanger(vort, func=''):
         case 'enstrophy':
             return vort**2
 
-def do_frame(path, framei, vort_func=''):
+def do_frame(path, vort_func=''):
 
-    ar = mp.archive.loadarchive(path)
-    lx, ly = ar.LX, ar.LY
+    vort = np.load(path)
 
-    try:
-        frame = ar._read_frame(framei)
-    except FileNotFoundError: # some frames may be missing
-        print(f'skipped frame {framei} due to FileNotFoundError')
-        return 
-    try:
-        vort = mp.base_modules.flow.vorticity(frame)
-    except TypeError:
-        vx, vy = mp.base_modules.flow.velocity(frame.ff, lx, ly)
-        dxuy = mp.base_modules.numdiff.derivX(vy)
-        dyux = mp.base_modules.numdiff.derivY(vx)
-        vort = dxuy - dyux
+    #vps, x = mp.base_modules.correlation.power_spectrum(vortchanger(vort, vort_func))
+    #vps = np.sqrt(vps)
+    #return x, vps
 
-    vps, x = mp.base_modules.correlation.power_spectrum(vortchanger(vort, vort_func))
-    vps = np.sqrt(vps)
+    kvals, Abins = power_spectrum2D(vortchanger(vort, vort_func))
+    return kvals, Abins
 
-    return x, vps
 
 def wrapper_do_frame(dic):
     return do_frame(**dic)
     
 def do_archive(ntasks, path=None, out=None, vort_func=''):
 
-    ar = mp.archive.loadarchive(path)
-    nframe = ar.num_frames
-    frameis = np.arange(nframe)
+    frames = glob.glob(path+'/vorticity/*')
+    nframe = len(frames)
+    if nframe==0:
+        print(f'empty: skipped {path}')
+        return
 
-    savedic = ar.__dict__
+    savedic = {}
     savedic['vort_func'] = vort_func
 
     ncpu = min(ntasks, nframe)
 
     rundics = []
-    for framei in frameis:
-        dic = {'path':path, 'framei':framei, 'vort_func':vort_func}
+    for frame in frames:
+        dic = {'path':frame, 'vort_func':vort_func}
         rundics.append(dic)
     with Pool(ncpu) as p:
-        res = p.map(wrapper_do_frame, rundics, chunksize=1)
+        res = p.map(wrapper_do_frame, rundics)
 
     x_list = []
     vps_list = []
@@ -89,29 +106,8 @@ if __name__ == "__main__":
     overwrite = False
     vort_func = '' # 'abs', 'enstrophy'
 
-    names = ["/lustre/astro/kpr279/ns2048/output_test_zeta_0.04/output_test_zeta_0.04_counter_0"]
-    names = ["/lustre/astro/kpr279/ns2048/output_test_zeta_0.030/output_test_zeta_0.030_counter_0",
-    "/lustre/astro/kpr279/ns2048l/output_test_zeta_0.0215/output_test_zeta_0.0215_counter_0",
-    "/lustre/astro/kpr279/ns2048l/output_test_zeta_0.020/output_test_zeta_0.020_counter_0",
-    "/lustre/astro/kpr279/ns2048pd/output_test_zeta_0.010/output_test_zeta_0.010_counter_0",
-    "/lustre/astro/kpr279/ns2048pd/output_test_zeta_0.018/output_test_zeta_0.018_counter_0",
-    "/lustre/astro/kpr279/ns2048/output_test_zeta_0.04/output_test_zeta_0.04_counter_0"
-    ]
-    names = ["/lustre/astro/rsx187/mmout/u_sample/uzk1k30.05_K30.05_ukbt0.03_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/u_sample/uzk1k30.05_K30.05_ukbt0.09_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/u_sample/uzk1k30.05_K30.05_ukbt0.1_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/u_sample/uzk1k30.05_K30.05_ukbt0.2_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/u_sample/uzk1k30.05_K30.05_ukbt0.3_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/q_sample/qzk1k30.05_K30.05_qkbt0.005_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/q_sample/qzk1k30.05_K30.05_qkbt0.02_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/q_sample/qzk1k30.05_K30.05_qkbt0.04_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/uq_sample/qzk1k30.05_K30.05_qkbt0.005_z0_xi1_LX1024_counter2",
-    "/lustre/astro/rsx187/mmout/uq_sample/qzk1k30.05_K30.05_qkbt0.011_z0_xi1_LX1024_counter1",
-    "/lustre/astro/rsx187/mmout/uq_sample/qzk1k30.05_K30.05_qkbt0.015_z0_xi1_LX1024_counter0",
-    "/lustre/astro/rsx187/mmout/uq_sample/qzk1k30.05_K30.05_qkbt0.03_z0_xi1_LX1024_counter0"
-
-    ]
-    outnames = ['_'.join(n.split('/')[-2:])+f'vortfunc_{vort_func}' for n in names] # what
+    names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/fullvorticitydata/polar/pbcscan_gamma2_bfbenjamin/*")
+    outnames = ['/'.join(n.split('/')[-2:])+f'vortfunc_{vort_func}' for n in names] # what
     destpath = '/lustre/astro/rsx187/isolinescalingdata/power_spectra/'
 
     pathnames = [[n, destpath+'/'+outname] for n, outname in zip(copy.copy(names), outnames)]
