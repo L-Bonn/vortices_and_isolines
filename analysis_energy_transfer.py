@@ -17,6 +17,7 @@ outputs consumed by plotting.py.
 
 import os
 import sys
+import shutil
 import warnings
 import multiprocessing as _multiprocessing
 
@@ -24,6 +25,8 @@ import numpy as np
 import pywt
 sys.path.append('/groups/astro/rsx187/massPy')
 import massPy as mp
+
+import plotting_energy_transfer as pet
 
 # ---------------------------------------------------------------------------
 
@@ -301,7 +304,13 @@ def _pin_single_thread():
 
 
 def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_dir):
-    """Process one frame end-to-end and write its per-snapshot .npz.
+    """Process one frame end-to-end and write everything it computes to its
+    own snapshot .npz (raw fields, per-frame Fourier spectra, scalar
+    diagnostics, and per-scale wavelet arrays) -- nothing is shipped back
+    through the Pool except the frame index, so a worker never has to
+    pickle its 2D fields across the process boundary. plotting.py pools
+    across frames at plot time (see plotting.load_combined), since that's
+    the only place a combined view is actually needed.
 
     Module-level (picklable) so it can run in a worker process. Called via
     `_process_frame_wrapper` from `Pool.map`, one dict of these kwargs per
@@ -311,12 +320,9 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     FrameHolder -- archive/file handles don't pickle across process
     boundaries, and each frame's work here is otherwise fully independent
     of the others.
-
-    Returns a lightweight summary (scalars, the raw fields needed for
-    Ustack/Wstack/Qstack, and per-scale raveled arrays) for the main
-    process to fold into the time-stacked combined outputs.
     """
     print(i, flush=True, end=" ")
+
     ar = mp.archive.loadarchive(path)
     vx, vy, Qxx, Qxy = load_snapshot(ar, i, lx, ly)
 
@@ -331,7 +337,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     activework = vx * ACx + vy * ACy
     convective = vx * CCx + vy * CCy
 
-    EFk, K = radial_spectrum_2d([vx - vx.mean(), vy - vy.mean()], lx, r)
+    EFk, _ = radial_spectrum_2d([vx - vx.mean(), vy - vy.mean()], lx, r)
     EFw, _ = radial_spectrum_2d(w - w.mean(), lx, r)
     EFq, _ = radial_spectrum_2d(Qmag - Qmag.mean(), lx, r)
 
@@ -346,8 +352,19 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     d_ACx = wavelet_decompose(ACx, S, wname)
     d_ACy = wavelet_decompose(ACy, S, wname)
 
-    snap = {}
-    per_scale = {}
+    snap = {
+        "vx": vx,
+        "w": w,
+        "Qmag": Qmag,
+        "EFk": EFk,
+        "EFw": EFw,
+        "EFq": EFq,
+        "dissipation": -np.mean(viscouswork),
+        "enstrophy": np.mean(w**2),
+        "kinenergy": np.mean(kin),
+        "convectivework": np.mean(convective),
+        "activesource": np.mean(activework),
+    }
     for s in range(1, S + 1):
         kap_s = kappa[s - 1]
 
@@ -373,30 +390,8 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         snap[f"Tau_scale{s}"] = Tau
         snap[f"TauA_scale{s}"] = TauA
 
-        per_scale[s] = (
-            Eu.ravel(), Ew.ravel(), Eq.ravel(),
-            uwave_da.ravel(), omegawave_da.ravel(), qwave_da.ravel(),
-            TauV.ravel(), Tau.ravel(), TauA.ravel(),
-        )
-
     np.savez_compressed(os.path.join(out_dir, f"snapshot_{int(i):06d}.npz"), **snap)
-
-    return {
-        "i": i,
-        "dissipation": -np.mean(viscouswork),
-        "enstrophy": np.mean(w**2),
-        "kinenergy": np.mean(kin),
-        "convectivework": np.mean(convective),
-        "activesource": np.mean(activework),
-        "vx": vx,
-        "w": w,
-        "Qmag": Qmag,
-        "EFk": EFk,
-        "EFw": EFw,
-        "EFq": EFq,
-        "K": K,
-        "per_scale": per_scale,
-    }
+    return i
 
 
 def _process_frame_wrapper(argdict):
@@ -411,34 +406,40 @@ def run_analysis(
     r: int = 3,
     frame_stride: int = 10,
     max_workers: int = None,
-    starti: int = 0
+    starti: int = 0,
+    clear: bool = False,
 ):
-    """Run the full per-snapshot + time-stacked analysis and write .npz outputs.
+    """Run the full per-snapshot analysis and write one self-contained .npz
+    per frame, plus a small meta.npz of the physical constants shared by
+    every frame (kappa/K/length/h/mu/rho/Gamma/Kp -- identical for every
+    frame, so written once here rather than duplicated per-snapshot).
 
-    Mirrors the original MATLAB driver's structure:
-      - per snapshot: forces/derived fields, spatial averages, Fourier
-        spectra, wavelet local spectra + transfer fluxes -> one .npz per
-        snapshot (per-scale arrays have different lengths, so each scale
-        gets its own key rather than one ragged array)
-      - after the loop: time-stacked combined arrays -> one combined .npz
-
-    plotting.py reads these outputs (histograms/PDFs/contours are computed
-    there, on the raw data saved here, since they only ever feed a plot).
+    There's no combined.npz: each frame is processed independently in its
+    own worker process (see _process_frame) and writes everything it
+    computes straight to its own snapshot_<i>.npz, so nothing is shipped
+    back through the Pool except the frame index -- a worker never has to
+    pickle its 2D fields across the process boundary. plotting.py pools
+    across frames at plot time (see plotting.load_combined), since that's
+    the only place a combined view is actually needed.
 
     wname/r are analysis choices (wavelet family, spectral shell refinement),
     not simulation outputs, so they stay as arguments here rather than being
     pulled off the archive. frame_stride=10 keeps the original's snapshot
     subsampling (every 10th frame) as the default; pass 1 to use every frame.
 
+    clear=True deletes out_dir outright (everything in it, plots included)
+    and recreates it empty, so a run with a different starti/frame_stride
+    (or an older snapshot schema) can't leave orphans behind for
+    load_combined to pick up. Off by default -- it's destructive, and
+    reusing a directory with the same frame set just overwrites
+    file-for-file anyway.
+
     Frames are fully independent, so they're farmed out across processes
     with `multiprocessing.Pool.map` (max_workers=None uses all available
-    cores; `.map` preserves input order, so results come back already in
-    chronological frame order). Each worker opens its own archive from
-    `path` (archive handles don't pickle) and writes its own snapshot .npz
-    directly; only lightweight summaries come back to this process to
-    build the time-stacked outputs.
+    cores). Each worker opens its own archive from `path` (archive handles
+    don't pickle).
 
-    Returns the combined dict that was also written to combined.npz.
+    Returns the list of frame indices processed.
     """
     print(path)
     ar = mp.archive.loadarchive(path)
@@ -464,11 +465,28 @@ def run_analysis(
     length = np.sqrt(Kp / Ap)
     h = length / 3
 
+    # Leftovers from an earlier run are not harmless: load_combined globs
+    # every snapshot_*.npz in out_dir, so a stale file whose frame index
+    # this run doesn't revisit survives and gets pooled in alongside the
+    # new ones. If it was written by an older schema, that surfaces as a
+    # KeyError on whichever key the loader happens to touch first.
+    if clear and os.path.isdir(out_dir):
+        n = len(os.listdir(out_dir))
+        shutil.rmtree(out_dir)
+        print(f"cleared {out_dir} ({n} entries removed)")
+
     os.makedirs(out_dir, exist_ok=True)
 
     S = int(np.floor(np.log2(lx)))
     kappa = wavenumbers(S, h)
-    scales = range(1, S + 1)
+    Kmax = int(np.ceil(np.sqrt(2) * lx / 2))
+    K = np.arange(Kmax + 1)
+
+    np.savez(
+        os.path.join(out_dir, "meta.npz"),
+        kappa=kappa, K=K, S=S, length=length, h=h,
+        mu=mu, rho=rho, Gamma=Gamma, Kp=Kp,
+    )
 
     frame_indices = list(range(starti, ar.num_frames, frame_stride))
 
@@ -483,44 +501,16 @@ def run_analysis(
 
     ctx = _multiprocessing.get_context("spawn")
     with ctx.Pool(max_workers, initializer=_pin_single_thread) as pool:
-        results = pool.map(_process_frame_wrapper, argdicts)
+        done = pool.map(_process_frame_wrapper, argdicts)
 
-    K = results[0]["K"]
-
-    combined = {
-        "K": K,
-        "kappa": kappa,
-        "EFk_mean": np.mean([res["EFk"] for res in results], axis=0),
-        "EFw_mean": np.mean([res["EFw"] for res in results], axis=0),
-        "EFq_mean": np.mean([res["EFq"] for res in results], axis=0),
-        "dissipation": np.array([res["dissipation"] for res in results]),
-        "enstrophy": np.array([res["enstrophy"] for res in results]),
-        "kinenergy": np.array([res["kinenergy"] for res in results]),
-        "convectivework": np.array([res["convectivework"] for res in results]),
-        "activesource": np.array([res["activesource"] for res in results]),
-        "Ustack": np.stack([res["vx"] for res in results]),
-        "Wstack": np.stack([res["w"] for res in results]),
-        "Qstack": np.stack([res["Qmag"] for res in results]),
-    }
-    for s in scales:
-        combined[f"E_u_scale{s}"] = np.concatenate([res["per_scale"][s][0] for res in results])
-        combined[f"E_w_scale{s}"] = np.concatenate([res["per_scale"][s][1] for res in results])
-        combined[f"E_q_scale{s}"] = np.concatenate([res["per_scale"][s][2] for res in results])
-        combined[f"uwave_scale{s}"] = np.concatenate([res["per_scale"][s][3] for res in results])
-        combined[f"omegawave_scale{s}"] = np.concatenate([res["per_scale"][s][4] for res in results])
-        combined[f"qwave_scale{s}"] = np.concatenate([res["per_scale"][s][5] for res in results])
-        combined[f"TauV_scale{s}"] = np.concatenate([res["per_scale"][s][6] for res in results])
-        combined[f"Tau_scale{s}"] = np.concatenate([res["per_scale"][s][7] for res in results])
-        combined[f"TauA_scale{s}"] = np.concatenate([res["per_scale"][s][8] for res in results])
-
-    np.savez_compressed(os.path.join(out_dir, "combined.npz"), **combined)
-    return combined
+    print(f"wrote {len(done)} snapshot files to {out_dir}")
+    return done
 
 if __name__ == '__main__':
 
-
-    starti = 1000
+    starti = 300
     stride = 10
+    clear = False
 
     print('hello :-)')
     ncpu = max(int(os.environ['SLURM_CPUS_PER_TASK']), 1)
@@ -533,4 +523,5 @@ if __name__ == '__main__':
 
     print('starting loop over paths')
     for path, o in zip(paths, outs):
-        run_analysis(path, o, max_workers=ncpu, frame_stride=stride, starti=starti)
+        run_analysis(path, o, max_workers=ncpu, frame_stride=stride, starti=starti, clear=clear)
+        pet.make_all_plots(o, o)
