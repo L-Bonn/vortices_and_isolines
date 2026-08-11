@@ -381,6 +381,45 @@ def winding_at_L(loops_to_save,L):
 
     return L,THETA_forL
 
+def _inverse_sc_one(kwargs):
+    """
+    worker for inverse_sc_all_multi: transforms a single (X, Y) loop
+    takes one dict so it works with pool.map, module level so it is picklable
+    expects keys X, Y, lx, ly, cut, rescale
+    """
+    trace = np.vstack([kwargs['X'], kwargs['Y']]).T
+    centretrace = trace - trace[0] # centering
+
+    centretrace /= np.array([kwargs['lx'], kwargs['ly']]) # shrinking
+    ctrace = centretrace[:, 0] + 1j*centretrace[:, 1] # complexification
+    sc_ctrace = sle.measure.schwarz_christoffel_exact(ctrace) # magic happens here
+    if kwargs['cut']:
+        sc_ctrace = sc_ctrace[:kwargs['cut']]
+    rescale = kwargs['rescale']
+    return np.real(sc_ctrace)*rescale, np.imag(sc_ctrace)*rescale # realisation and rescaling
+
+def inverse_sc_all_multi(X_ALL_loops, Y_ALL_loops, lx, ly, cut=5_000, rescale=100, ncpus=1):
+    """
+    params: X_ALL_loops, Y_ALL_loops, scalar box length lx, scalar box length ly
+    perform an inverse Schwarz Christoffel transformation as defined in sle package
+    includes scaling down to a box and back to size rescale
+    ncpus: number of processes to spread the loops over (1 = serial)
+    """
+    work = [{'X': X, 'Y': Y, 'lx': lx, 'ly': ly, 'cut': cut, 'rescale': rescale}
+            for X, Y in zip(X_ALL_loops, Y_ALL_loops)]
+
+    nproc = min(ncpus, len(work))
+    if nproc > 1:
+        with Pool(nproc) as p:
+            results = p.map(_inverse_sc_one, work)
+    else:
+        results = [_inverse_sc_one(w) for w in work]
+
+    transformed_X_ALL = [x for x, y in results]
+    transformed_Y_ALL = [y for x, y in results]
+    return transformed_X_ALL, transformed_Y_ALL
+
+
 def inverse_sc_all(X_ALL_loops, Y_ALL_loops, lx, ly, cut=5_000, rescale=100):
     """
     params: X_ALL_loops, Y_ALL_loops, scalar box length lx, scalar box length ly
@@ -441,6 +480,39 @@ def leftorright(y0,X_S,Y_S,X,Y):
             scoreleft[i]=1
     return scoreleft
 
+def _simulate_P_one(kwargs):
+    """
+    worker for simulate_P_list_multi: scores a single (X, Y) loop
+    takes one dict so it works with pool.map, module level so it is picklable
+    expects keys X, Y, y0, X_S, Y_S, flip, seed
+    """
+    random.seed(kwargs['seed']) # forked workers would otherwise share the parent RNG state
+    X = kwargs['X']
+    if kwargs['flip']:
+        X = -X
+    return leftorright(kwargs['y0'], kwargs['X_S'], kwargs['Y_S'], X, kwargs['Y'])
+
+def simulate_P_list_multi(X_ALL_loops,Y_ALL_loops,y0,ncpu):
+    n1=30
+    PHASE=np.linspace(0.01,3.1315,n1)
+    X_S,Y_S=Pontosaavaliar(y0,PHASE,n1)
+
+    # same 1000 loop cap as the serial version
+    pairs = list(zip(X_ALL_loops, Y_ALL_loops))[:1000]
+    # draw the flips (and worker seeds) in the parent so the randomness stays in one stream
+    work = [{'X': X, 'Y': Y, 'y0': y0, 'X_S': X_S, 'Y_S': Y_S,
+             'flip': random.random() < 0.5, 'seed': random.randrange(2**32)}
+            for X, Y in pairs]
+
+    nproc = min(ncpu, len(work))
+    if nproc > 1:
+        with Pool(nproc) as p:
+            Score = p.map(_simulate_P_one, work)
+    else:
+        Score = [_simulate_P_one(w) for w in work]
+
+    return PHASE,np.array(Score)
+
 def simulate_P_list(X_ALL_loops,Y_ALL_loops,y0):
     t=0
     Score=[]
@@ -496,6 +568,36 @@ def noise_plot(X, Y, t_max):
         
     return np.array(pad_ragged(T_sample)),np.array(pad_ragged(W_T_sample))
 """
+
+def _noise_plot_one(kwargs):
+    """
+    worker for noise_plot_multi: drives a single (X, Y) curve
+    takes one dict so it works with pool.map, module level so it is picklable
+    expects keys X, Y, t_max
+    """
+    return directsle(kwargs['X'], kwargs['Y'], kwargs['t_max'])
+
+def noise_plot_multi(loops_to_save_half_plane,t_max,ncpu=1):
+    X_curve_final,Y_curve_final=loops_to_save_half_plane
+    T_sample=[]
+    W_T_sample=[]
+
+    work = [{'X': X, 'Y': Y, 't_max': t_max}
+            for X, Y in zip(X_curve_final, Y_curve_final)]
+
+    nproc = min(ncpu, len(work))
+    if nproc > 1:
+        with Pool(nproc) as p:
+            results = p.map(_noise_plot_one, work)
+    else:
+        results = [_noise_plot_one(w) for w in work]
+
+    for T, W_T in results:
+        if T[-1]>t_max: # ?
+            T_sample.append(T)
+            W_T_sample.append(W_T)
+    return np.array(pad_ragged(T_sample)),np.array(pad_ragged(W_T_sample))
+
 def noise_plot(loops_to_save_half_plane,t_max):
     X_curve_final,Y_curve_final=loops_to_save_half_plane
     T_sample=[]
@@ -589,7 +691,7 @@ if __name__ == '__main__':
 
     ##OPTIONS
     multi = True # use multiprocessing?
-
+    multi = 'per'
     clean = False # clean out directories (fresh calculation)
     overwrite = False # overwrite existing files?
     
@@ -632,6 +734,9 @@ if __name__ == '__main__':
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfgiomi/*")
     names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin_grf/*")
+    names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin_grf_synthetic/*")
+    names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/ph_guangyin_synthetic/*")
+
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/wensink2012/3d_data_piv/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/data-nematic')
     #names = glob.glob('/groups/astro/adoostmo/projects/SLE/data-nematic/')
@@ -647,6 +752,7 @@ if __name__ == '__main__':
     names = [name for name in names if 'README' not in name]
     names = [name for name in names if '.ipynb' not in name]
     names = [name for name in names if 'perimvsgyrout' not in name]
+    names = [name for name in names if '.csv' not in name]
     #names = [name for name in names if 'smooth' in name]
     #names = [name for name in names if 'LX1024' in name]
     #names = [name for name in names if 'PIVlab_16_v' in name]
@@ -784,6 +890,164 @@ if __name__ == '__main__':
                 loops_to_save_half_plane = X_ALL_loops,Y_ALL_loops
             t_max=1000
             T_sample, W_T_sample= noise_plot(loops_to_save_half_plane,t_max)
+
+            np.save(str(folder)+"/noise.npy",np.array([T_sample,W_T_sample]))
+            del T_sample,W_T_sample,loops_to_save_half_plane
+        print('done drive', flush=True)
+
+        for folder in FOLDER:
+            list_t=np.arange(0,20,1)
+            lista_tau=np.arange(0,19,1)
+            T_sample,W_T_sample=np.load(str(folder)+"/noise.npy",allow_pickle=True)
+            
+            t_max_save=1000
+            T_save=np.linspace(0,t_max_save,50)
+
+            W_T_sample_dis=descretize_sample(T_sample,W_T_sample,T_save)
+            
+            
+            Error2,c_list_final=c_different_tau_average_in_t(list_t,lista_tau,W_T_sample_dis) 
+            res = np.array(pad_ragged([T_save,Error2,c_list_final]))
+            np.save(str(folder)+"/correlation.npy", res)
+        print('done correlation', flush=True)
+
+    elif multi=='per':
+        print('multiprocessing per')
+        
+        ncpu=min(int(os.environ['SLURM_CPUS_PER_TASK']), len(FOLDER))
+        print(f'ncpu: {ncpu}', flush=True)
+        def do_trace(foldertypeanal):
+
+            #print(foldertypeanal, flush=True)
+            folder, type_anal = foldertypeanal
+            if not overwrite:
+                if os.path.isfile(str(folder)+"/SLE_Trace.npy"):
+                    return
+            print(f'start trace {foldertypeanal}', flush=True)
+
+            Trace=SLE_Trace(foldertypeanal, removeloops=removeloops)
+            #print(folder, flush=True)
+            # obviously the traces are not all the same length so np.array() doesn't work
+            # I'm going to just pad with nan lets see.
+            #print(Trace, flush=True)
+            try:
+                arTrace = np.array(trace_pad(Trace)) 
+            except ValueError:
+                print(f'ValueError for padding {folder} trace, len trace {len(Trace)}', flush=True) # why? - no traces?
+                return folder
+            #arTrace = np.array([0])
+            #FOLDER.remove(folder)
+            print(f'done {folder}', flush=True)
+            np.save(str(folder)+"/SLE_Trace.npy",arTrace)
+            #del Trace
+            #del arTrace
+
+        with Pool(ncpu) as p:
+            res = p.map(do_trace, zip(FOLDER, [type_anal]*len(FOLDER)))
+        if len(res)>0: #what is going on here
+            for folder in res:
+                try:
+                    FOLDER.remove(folder)
+                except:
+                    pass
+        print('done SLE', flush=True)
+
+
+        def do_DF(folder):
+
+            if not overwrite:
+                if os.path.isfile(str(folder)+"/df.npy"):
+                    return
+            print(f'start df {folder}')
+
+            X_ALL_loops,Y_ALL_loops=np.load(str(folder)+"/SLE_Trace.npy",allow_pickle=True)
+            L_stick,num_sticks_final=df_first(X_ALL_loops,Y_ALL_loops)
+            np.save(str(folder)+"/df.npy",np.array([L_stick, *num_sticks_final]))
+            #del X_ALL_loops,Y_ALL_loops
+        with Pool(ncpu) as p:
+            p.map(do_DF, FOLDER)
+        print('done DF', flush=True)
+
+        cut = 1000
+        def do_winding(folder, cut, do_chunks):
+
+            if not overwrite:
+                if os.path.isfile(str(folder)+"/winding.npy"):
+                    return
+            print(f'start winding {folder}')
+
+            loops_to_save=np.load(str(folder)+"/SLE_Trace.npy",allow_pickle=True)
+            L_list,THETA_list=winding_statistics(loops_to_save, cut, do_chunks)
+            np.save(str(folder)+"/winding.npy",np.array([L_list,*THETA_list]))
+            #del loops_to_save
+        with Pool(ncpu) as p:
+            p.starmap(do_winding, zip(FOLDER, np.repeat(cut, len(FOLDER)), np.repeat(do_chunks, len(FOLDER)) ))
+        print('done winding', flush=True)
+
+        #winding gaussianity
+
+        def do_winding_pdf(folder):
+            print(f'start windng pdf {folder}')
+            L_list=[80,500]
+            for L in L_list:
+                if not overwrite:
+                    if os.path.isfile(str(folder)+"/windingmormaml_L="+str(L)+".npy"):
+                        continue
+                loops_to_save=np.load(str(folder)+"/SLE_Trace.npy",allow_pickle=True)
+                L,THETA_forL=winding_at_L(loops_to_save,L)
+                np.save(str(folder)+"/windingmormaml_L="+str(L)+".npy",np.array([L,*THETA_forL]))
+                #del loops_to_save
+                #del THETA_forL
+        with Pool(ncpu) as p:
+            p.map(do_winding_pdf, FOLDER)
+        print('done winding pdf', flush=True)
+
+
+        # left passage
+        for folder in FOLDER:
+            X_ALL_loops,Y_ALL_loops=np.load(str(folder)+"/SLE_Trace.npy",allow_pickle=True)
+            if do_inverse_schwarz_christoffel:
+                # for a square
+                #ly = np.nanmax(Y_ALL_loops[0])+1
+                #lx = ly
+                # hack for a rectangle
+                ly = np.nanmax(Y_ALL_loops[0])+1
+                lx = (np.nanmax(X_ALL_loops[0])+1)*2
+                lx = ly = max(lx, ly)
+                X_ALL_loops,Y_ALL_loops = inverse_sc_all_multi(X_ALL_loops,Y_ALL_loops, lx, ly, cut=False, rescale=rescale, ncpus=ncpu)
+            Y_0=[]
+            if do_inverse_schwarz_christoffel:
+                yrange = scrange
+            else:
+                yrange = range(2,10,1)
+            for i in yrange:
+                Y_0.append(i+0.1)
+            Score_final=[]
+            for y0 in Y_0:
+                PHASE,Score=simulate_P_list_multi(X_ALL_loops,Y_ALL_loops,y0, ncpu)
+                Score_final.extend(Score)
+
+            np.save(str(folder)+"/Left_passage.npy",np.array([PHASE,*Score_final]))
+            del PHASE,Score_final
+            del X_ALL_loops
+            del Y_ALL_loops
+        print('done left passage', flush=True)
+
+        for folder in FOLDER:
+            loops_to_save_half_plane=np.load(str(folder)+"/SLE_Trace.npy",allow_pickle=True)
+            if do_inverse_schwarz_christoffel:
+                X_ALL_loops,Y_ALL_loops = loops_to_save_half_plane
+                # for a square
+                #ly = np.nanmax(Y_ALL_loops[0])+1
+                #lx = ly
+                # hack for a rectangle
+                ly = np.nanmax(Y_ALL_loops[0])+1
+                lx = (np.nanmax(X_ALL_loops[0])+1)*2
+                lx = ly = max(lx, ly)
+                X_ALL_loops,Y_ALL_loops = inverse_sc_all_multi(X_ALL_loops,Y_ALL_loops, lx, ly, cut=False, rescale=rescale, ncpus=ncpu)
+                loops_to_save_half_plane = X_ALL_loops,Y_ALL_loops
+            t_max=1000
+            T_sample, W_T_sample= noise_plot_multi(loops_to_save_half_plane,t_max,ncpu=ncpu)
 
             np.save(str(folder)+"/noise.npy",np.array([T_sample,W_T_sample]))
             del T_sample,W_T_sample,loops_to_save_half_plane
