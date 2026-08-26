@@ -7,9 +7,28 @@ and was never actually called by either MATLAB driver script.
 The two MATLAB drivers differed only in the value of `zeta`, the snapshot
 time window, and cosmetic plot details -- there is no functional divergence,
 so this module merges them into a single config-driven pipeline. Passing
-zeta=0 recovers the "low activity" case naturally (the active force falls
-out of the equations on its own), rather than the original's approach of
-hardcoding the active force to zero.
+zeta=zeta2=0 recovers the "low activity" case naturally (the active force
+falls out of the equations on its own), rather than the original's approach
+of hardcoding the active force to zero.
+
+The force terms here are matched term-for-term against the solver source,
+/lustre/hpc/astro/rsx187/nematic.cpp, which carries FOUR contributions to
+the momentum equation, all reproduced below:
+
+  viscous              implicit in the LB collision; mu = rho*cs2*(tau-1/2)
+  convective           the usual inertial term
+  active, dipolar      through the stress, sigma_a = -zeta*Q      (:135,:139)
+  active, quadrupolar  as a body force, f = +zeta2*(Q.d)          (:276-280)
+  elastic/backflow     the rest of div(sigma): Landau, flow-alignment,
+                       Ericksen and antisymmetric terms           (:133-148)
+
+In lattice units all four are comparable in rms (zQ0.2, frame 300:
+convective 4.0e-2, active 5.3e-2, viscous 2.7e-2, elastic 2.3e-2), so
+leaving the elastic/backflow term out -- as this module did originally --
+makes the kinetic-energy budget unclosable rather than merely approximate.
+(An earlier note here claimed the elastic term was ~18x the active one;
+that was measured before the units fix, where the 3-derivative elastic
+force was inflated by 1/h^3 -- see the units note in run_analysis.)
 
 Run `run_analysis(params)` to process all snapshots and write the .npz
 outputs consumed by plotting.py.
@@ -17,6 +36,7 @@ outputs consumed by plotting.py.
 
 import os
 import sys
+import glob
 import shutil
 import warnings
 import multiprocessing as _multiprocessing
@@ -64,18 +84,69 @@ def load_snapshot(ar, i: int, lx, ly):
 # Spatial derivatives, forces, and derived fields
 # ---------------------------------------------------------------------------
 
-def grad2(f: np.ndarray, h: float):
-    """(df/dx, df/dy) via central differences, matching MATLAB's gradient(F,h).
+# Stencil constant of the solver's finite-difference operators
+# (compressiblemass src/lb.hpp:33 -- `const double sB = 1/12., sD = 1/12.`).
+# Set to 0 to recover plain 2-point central differences.
+_STENCIL = 1 / 12.
 
-    Convention: axis 0 of f is "y" (rows), axis 1 is "x" (columns) -- matching
-    how the original script builds its grids (meshgrid + transpose(reshape(...))).
-    Kept as plain non-periodic edge-corrected differences (not periodic/
-    spectral derivatives) so results are directly comparable to the MATLAB
-    reference output.
+def grad2(f: np.ndarray, h: float):
+    """(df/dx, df/dy) using the solver's own 9-point stencil, periodically.
+
+    This is derivX/derivY from the solver framework (compressiblemass
+    src/lb.hpp:85-101) with its stencil constant sB = 1/12:
+
+        derivX = .5*(1-4*sB)*(f[+x] - f[-x])
+                 + sB*(f[+x+y] - f[-x-y] - f[-x+y] + f[+x-y])
+
+    consistent to first order for any sB (exact on f = x), but with a
+    different response at grid scale than a plain 2-point central
+    difference. Using the solver's own operator is what makes the force
+    fields reproducible: with it, div(sigma) computed here matches the
+    solver's own stored FFx/FFy array at correlation 0.999999 and rms ratio
+    1.0002, versus 0.78 / 1.08 with a 2-point central difference.
+
+    Convention: axis 0 of f is "x", axis 1 is "y" -- the layout massPy hands
+    us (flow.velocity reshapes to (LX, LY), and numdiff defines
+    derivX = gradient(axis=0)). The MATLAB original worked in the opposite
+    [y, x] layout, but only because it transposed on load
+    (postproc_2Dv4_lowac.m:91-93); load_snapshot does not. Getting this
+    backwards silently returns strain components in place of the divergence
+    and vorticity: rms(div u)/rms|grad u| is 0.017 with the convention above
+    (solenoidal, as an LB velocity field must be) and 0.70 with the axes
+    swapped.
+
+    Periodic (np.roll), matching the runs' BC=0. `h` should be 1 for this
+    data -- see the units note in run_analysis.
     """
-    dfdx = np.gradient(f, h, axis=1)
-    dfdy = np.gradient(f, h, axis=0)
+    def at(dx, dy):
+        return np.roll(np.roll(f, -dx, axis=0), -dy, axis=1)
+
+    s = _STENCIL
+    dfdx = (0.5 * (1 - 4 * s) * (at(1, 0) - at(-1, 0))
+            + s * (at(1, 1) - at(-1, -1) - at(-1, 1) + at(1, -1))) / h
+    dfdy = (0.5 * (1 - 4 * s) * (at(0, 1) - at(0, -1))
+            + s * (at(1, 1) - at(-1, -1) + at(-1, 1) - at(1, -1))) / h
     return dfdx, dfdy
+
+
+def laplacian2(f: np.ndarray, h: float) -> np.ndarray:
+    """d2f/dx2 + d2f/dy2 using the solver's 9-point laplacian (lb.hpp:137-148)
+    with sD = 1/12, periodically:
+
+        lap = (1-4*sD)*(axial neighbours) + 2*sD*(diagonal neighbours)
+              - 4*(1-2*sD)*f
+
+    Exact on f = x^2, and the operator the solver itself uses to build the
+    molecular field, so molecular_field/elastic_backflow_force reproduce its
+    stress rather than approximating it.
+    """
+    def at(dx, dy):
+        return np.roll(np.roll(f, -dx, axis=0), -dy, axis=1)
+
+    s = _STENCIL
+    axial = at(1, 0) + at(-1, 0) + at(0, 1) + at(0, -1)
+    diag = at(1, 1) + at(-1, -1) + at(-1, 1) + at(1, -1)
+    return ((1 - 4 * s) * axial + 2 * s * diag - 4 * (1 - 2 * s) * f) / h**2
 
 
 def vorticity(vx: np.ndarray, vy: np.ndarray, h: float) -> np.ndarray:
@@ -94,9 +165,21 @@ def strain_rate(vx: np.ndarray, vy: np.ndarray, h: float):
     return Sxx, Sxy, Syy
 
 
-def viscous_force(vx: np.ndarray, vy: np.ndarray, mu: float, h: float):
-    """Divergence of the viscous stress tensor, d_j(2*mu*S_ij)."""
-    Sxx, Sxy, Syy = strain_rate(vx, vy, h)
+def strain_magnitude_sq(Sxx: np.ndarray, Sxy: np.ndarray, Syy: np.ndarray) -> np.ndarray:
+    """S_ij S_ij, the strain half of the second velocity-gradient invariant
+    Q = w^2/4 - S_ij S_ij / 2 (Sxy is counted twice, Syx == Sxy).
+    """
+    return Sxx**2 + 2 * Sxy**2 + Syy**2
+
+
+def viscous_force(vx: np.ndarray, vy: np.ndarray, mu: float, h: float, strain=None):
+    """Divergence of the viscous stress tensor, d_j(2*mu*S_ij).
+
+    `strain` optionally takes an already-computed (Sxx, Sxy, Syy) triple, so a
+    caller that needs the strain tensor for its own purposes doesn't pay for a
+    second strain_rate() call (four np.gradient passes over the full field).
+    """
+    Sxx, Sxy, Syy = strain_rate(vx, vy, h) if strain is None else strain
     tau_xx = 2 * mu * Sxx
     tau_xy = 2 * mu * Sxy
     tau_yy = 2 * mu * Syy
@@ -121,21 +204,144 @@ def convective_force(vx: np.ndarray, vy: np.ndarray, rho: float, h: float):
     return CCx, CCy
 
 
-def active_force(Qxx: np.ndarray, Qxy: np.ndarray, zeta: float, h: float):
-    """Active force AC_i = -zeta * d_j(Q_ij), using Qyy = -Qxx (2D, traceless).
+def q_divergence(Qxx: np.ndarray, Qxy: np.ndarray, h: float):
+    """d_j = d(Q_kj)/dx_k, the divergence of Q, using Qyy = -Qxx and
+    Qyx = Qxy (2D, symmetric traceless):
 
-    AC_x = -zeta * (dQxx/dx + dQxy/dy)
-    AC_y = -zeta * (dQxy/dx - dQxx/dy)
+        d_x = dQxx/dx + dQxy/dy
+        d_y = dQxy/dx - dQxx/dy
+
+    Both active forces are built from this: the dipolar one is exactly
+    -zeta*d, and the quadrupolar one contracts d with Q. Matches the
+    parentheses in nematic.cpp:276-277 term for term.
+    """
+    dx_qxx, dy_qxx = grad2(Qxx, h)
+    dx_qxy, dy_qxy = grad2(Qxy, h)
+    return dx_qxx + dy_qxy, dx_qxy - dy_qxx
+
+
+def active_force_dipolar(Qxx: np.ndarray, Qxy: np.ndarray, zeta: float, h: float):
+    """Dipolar active force AC_i = -zeta * d_j(Q_ij).
+
+    The solver applies this through the stress rather than as a body force:
+    nematic.cpp:135/139 put -zeta*Qxx into sigmaXX (and +zeta*Qxx into
+    sigmaYY, i.e. -zeta*Qyy) and -zeta*Qyx into sigmaXY/sigmaYX, so
+    sigma_active = -zeta*Q and its divergence (:234-235) is -zeta*d.
 
     Computed unconditionally (no special-casing on zeta), so zeta=0
     naturally recovers the passive case instead of the force being
     hardcoded to zero.
     """
+    d_x, d_y = q_divergence(Qxx, Qxy, h)
+    return -zeta * d_x, -zeta * d_y
+
+
+def active_force_quadrupolar(Qxx: np.ndarray, Qxy: np.ndarray, zeta2: float, h: float):
+    """Quadrupolar active force f_i = +zeta2 * Q_ij * d_j(Q_kj).
+
+    Note the PLUS sign. The solver defines (nematic.cpp:276-277)
+
+        qfx = -Qxx*(dxQxx+dyQyx) - Qyx*(dxQyx-dyQxx) = -(Q.d)_x
+        qfy = -(-Qxx)*(dxQyx-dyQxx) - Qyx*(dxQxx+dyQyx) = -(Q.d)_y
+
+    i.e. qf = -(Q.d), and then *subtracts* zeta2*qf from the body force
+    (:279-280, entering the Guo forcing with a + sign at :297):
+
+        f = -zeta2*qf = +zeta2*(Q.d)
+
+    So the force applied by the solver is the negative of the form
+    f_i = -zeta2*Q_ij*d_j one might write down; the double negative in the
+    C++ is what flips it. Getting this backwards flips the sign of TauA and
+    of activesource, i.e. turns energy injection into extraction.
+    """
+    d_x, d_y = q_divergence(Qxx, Qxy, h)
+    fx = zeta2 * (Qxx * d_x + Qxy * d_y)
+    fy = zeta2 * (Qxy * d_x - Qxx * d_y)
+    return fx, fy
+
+
+def active_force(Qxx: np.ndarray, Qxy: np.ndarray, zeta: float, h: float, zeta2: float = 0.0):
+    """Total active force: dipolar (zeta) + quadrupolar (zeta2).
+
+    The solver carries both coefficients independently ("dipolar activity
+    parameter" / "quadrupolar activity parameter" in its own option help),
+    so both are summed here and either falls out on its own when its
+    coefficient is zero. The Large2048 sweep is purely quadrupolar
+    (zeta=0.0, zeta2 = 0.01..0.4), so the total is the quadrupolar force
+    there.
+    """
+    dx_dip, dy_dip = active_force_dipolar(Qxx, Qxy, zeta, h)
+    dx_quad, dy_quad = active_force_quadrupolar(Qxx, Qxy, zeta2, h)
+    return dx_dip + dx_quad, dy_dip + dy_quad
+
+
+def molecular_field(Qxx: np.ndarray, Qxy: np.ndarray, Cp: float, Kp: float, h: float):
+    """Molecular field (Hxx, Hyx), matching nematic.cpp:117-121:
+
+        term = 1 - Qxx^2 - Qyx^2
+        Hxx  = CC*term*Qxx + LL*lap(Qxx)
+        Hyx  = CC*term*Qyx + LL*lap(Qyx)
+
+    Cp/Kp are the solver's CC (coupling constant) and LL (elastic constant).
+    """
+    term = 1.0 - Qxx**2 - Qxy**2
+    Hxx = Cp * term * Qxx + Kp * laplacian2(Qxx, h)
+    Hyx = Cp * term * Qxy + Kp * laplacian2(Qxy, h)
+    return Hxx, Hyx
+
+
+def elastic_backflow_force(Qxx: np.ndarray, Qxy: np.ndarray, Cp: float, Kp: float,
+                           xi: float, h: float, backflow_on: bool = True):
+    """Divergence of the non-active part of the solver's stress -- the
+    elastic (Ericksen/Landau) and backflow terms.
+
+    Everything in nematic.cpp:133-148 except the zeta terms, which
+    active_force_dipolar already covers:
+
+        sB   = 0.5*CC*term^2                                      (Landau)
+        sF_e = 2*xi*((Qxx^2-1)*Hxx + Qxx*Qyx*Hyx)                 (flow alignment)
+               + LL*(dyQxx^2 + dyQyx^2 - dxQxx^2 - dxQyx^2)       (Ericksen)
+        sS_e = 2*xi*(Qyx*Qxx*Hxx + (Qyx^2-1)*Hyx)
+               - 2*LL*(dxQxx*dyQxx + dxQyx*dyQyx)
+        sA   = 2*(Qxx*Hyx - Qyx*Hxx)                              (antisymmetric)
+
+        Sxx = sF_e + sB    Syy = -sF_e + sB
+        Sxy = sS_e + sA    Syx =  sS_e - sA
+
+    then E_i = d_j(S_ij) as at :230-235. Note the stress is deliberately
+    NOT symmetric (sA enters Sxy and Syx with opposite signs), so the
+    divergence has to be taken component-wise rather than via a symmetric
+    shortcut.
+
+    Without this term TauV + Tau + TauA cannot close the kinetic-energy
+    budget: with backflow_on=True and xi=0.7 (as in the Large2048 runs) it
+    is a leading contribution to the force, not a correction.
+    """
+    if not backflow_on:
+        return np.zeros_like(Qxx), np.zeros_like(Qxx)
+
+    Hxx, Hyx = molecular_field(Qxx, Qxy, Cp, Kp, h)
     dx_qxx, dy_qxx = grad2(Qxx, h)
     dx_qxy, dy_qxy = grad2(Qxy, h)
-    ACx = -zeta * (dx_qxx + dy_qxy)
-    ACy = -zeta * (dx_qxy - dy_qxx)
-    return ACx, ACy
+    term = 1.0 - Qxx**2 - Qxy**2
+
+    sB = 0.5 * Cp * term**2
+    sF = (2 * xi * ((Qxx**2 - 1.0) * Hxx + Qxx * Qxy * Hyx)
+          + Kp * (dy_qxx**2 + dy_qxy**2 - dx_qxx**2 - dx_qxy**2))
+    sS = (2 * xi * (Qxy * Qxx * Hxx + (Qxy**2 - 1.0) * Hyx)
+          - 2 * Kp * (dx_qxx * dy_qxx + dx_qxy * dy_qxy))
+    sA = 2 * (Qxx * Hyx - Qxy * Hxx)
+
+    Sxx = sF + sB
+    Syy = -sF + sB
+    Sxy = sS + sA
+    Syx = sS - sA
+
+    dx_Sxx, _ = grad2(Sxx, h)
+    _, dy_Sxy = grad2(Sxy, h)
+    dx_Syx, _ = grad2(Syx, h)
+    _, dy_Syy = grad2(Syy, h)
+    return dx_Sxx + dy_Sxy, dx_Syx + dy_Syy
 
 
 def order_magnitude(Qxx: np.ndarray, Qxy: np.ndarray) -> np.ndarray:
@@ -303,7 +509,8 @@ def _pin_single_thread():
         os.environ[var] = "1"
 
 
-def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_dir):
+def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_dir,
+                   zeta2=0.0, Cp=1.0, Kp=0.2, xi=0.7, backflow_on=True):
     """Process one frame end-to-end and write everything it computes to its
     own snapshot .npz (raw fields, per-frame Fourier spectra, scalar
     diagnostics, and per-scale wavelet arrays) -- nothing is shipped back
@@ -327,19 +534,42 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     vx, vy, Qxx, Qxy = load_snapshot(ar, i, lx, ly)
 
     w = vorticity(vx, vy, h)
-    VCx, VCy = viscous_force(vx, vy, mu, h)
+    strain = strain_rate(vx, vy, h)
+    strain2 = strain_magnitude_sq(*strain)
+    VCx, VCy = viscous_force(vx, vy, mu, h, strain=strain)
     CCx, CCy = convective_force(vx, vy, rho, h)
-    ACx, ACy = active_force(Qxx, Qxy, zeta, h)
+    ACx, ACy = active_force(Qxx, Qxy, zeta, h, zeta2=zeta2)
+    ELx, ELy = elastic_backflow_force(Qxx, Qxy, Cp, Kp, xi, h, backflow_on)
     Qmag = order_magnitude(Qxx, Qxy)
 
     viscouswork = vx * VCx + vy * VCy
     kin = 0.5 * (vx**2 + vy**2)
     activework = vx * ACx + vy * ACy
     convective = vx * CCx + vy * CCy
+    elasticwork = vx * ELx + vy * ELy
 
     EFk, _ = radial_spectrum_2d([vx - vx.mean(), vy - vy.mean()], lx, r)
     EFw, _ = radial_spectrum_2d(w - w.mean(), lx, r)
     EFq, _ = radial_spectrum_2d(Qmag - Qmag.mean(), lx, r)
+
+    # Isotropic power spectrum of each force term, so the scales at which
+    # each one lives can be compared directly on one plot (fig 23). The mean
+    # is removed as for the other spectra above -- for a stress divergence on
+    # a periodic domain it is zero to round-off anyway. `total` is the sum of
+    # the four channels, which shows how much they cancel; it is not itself a
+    # solver quantity (the solver's own force excludes the viscous term,
+    # which is implicit in the LB collision).
+    force_terms = {
+        "visc": (VCx, VCy),
+        "conv": (CCx, CCy),
+        "act": (ACx, ACy),
+        "elas": (ELx, ELy),
+        "total": (VCx + CCx + ACx + ELx, VCy + CCy + ACy + ELy),
+    }
+    force_spectra = {}
+    for _name, (_fx, _fy) in force_terms.items():
+        force_spectra[f"EF_force_{_name}"], _ = radial_spectrum_2d(
+            [_fx - _fx.mean(), _fy - _fy.mean()], lx, r)
 
     d_vx = wavelet_decompose(vx, S, wname)
     d_vy = wavelet_decompose(vy, S, wname)
@@ -351,19 +581,27 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     d_CCy = wavelet_decompose(CCy, S, wname)
     d_ACx = wavelet_decompose(ACx, S, wname)
     d_ACy = wavelet_decompose(ACy, S, wname)
+    d_ELx = wavelet_decompose(ELx, S, wname)
+    d_ELy = wavelet_decompose(ELy, S, wname)
 
     snap = {
         "vx": vx,
         "w": w,
         "Qmag": Qmag,
+        # float32: only ever histogrammed (fig 21), so full precision would
+        # just double the ~2 GB this field costs across a 121-frame run.
+        "strain2": strain2.astype(np.float32),
         "EFk": EFk,
         "EFw": EFw,
         "EFq": EFq,
         "dissipation": -np.mean(viscouswork),
         "enstrophy": np.mean(w**2),
+        "strain2_mean": np.mean(strain2),
         "kinenergy": np.mean(kin),
         "convectivework": np.mean(convective),
         "activesource": np.mean(activework),
+        "elasticsource": np.mean(elasticwork),
+        **force_spectra,
     }
     for s in range(1, S + 1):
         kap_s = kappa[s - 1]
@@ -379,6 +617,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         TauV = wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_VCx[s], d_VCy[s]], kap_s, s)
         Tau = wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_CCx[s], d_CCy[s]], kap_s, s)
         TauA = wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_ACx[s], d_ACy[s]], kap_s, s)
+        TauE = wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_ELx[s], d_ELy[s]], kap_s, s)
 
         snap[f"E_u_scale{s}"] = Eu
         snap[f"E_w_scale{s}"] = Ew
@@ -389,6 +628,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         snap[f"TauV_scale{s}"] = TauV
         snap[f"Tau_scale{s}"] = Tau
         snap[f"TauA_scale{s}"] = TauA
+        snap[f"TauE_scale{s}"] = TauE
 
     np.savez_compressed(os.path.join(out_dir, f"snapshot_{int(i):06d}.npz"), **snap)
     return i
@@ -430,9 +670,11 @@ def run_analysis(
     clear=True deletes out_dir outright (everything in it, plots included)
     and recreates it empty, so a run with a different starti/frame_stride
     (or an older snapshot schema) can't leave orphans behind for
-    load_combined to pick up. Off by default -- it's destructive, and
-    reusing a directory with the same frame set just overwrites
-    file-for-file anyway.
+    load_combined to pick up. Off by default -- it's destructive, and with
+    clear=False any frame whose snapshot_<i>.npz is already on disk is
+    skipped instead of recomputed, so the run resumes an interrupted
+    analysis and a fully-analysed directory falls straight through to the
+    plotting step in __main__.
 
     Frames are fully independent, so they're farmed out across processes
     with `multiprocessing.Pool.map` (max_workers=None uses all available
@@ -446,24 +688,45 @@ def run_analysis(
     lx, ly = ar.LX, ar.LY
     params = ar.__dict__
 
-    mu = 1#_get_attr(ar, "mu") #what is mu - viscosity we can make it from tau
-    rho  = params['rho']
-    Kp = params['LL']
+    rho = params['rho']
+    tau = params['tau']
+    # LB sets the viscosity through the relaxation time, it is not a free
+    # parameter: the solver collides as ff += (fe-ff)/tau (nematic.cpp:311,
+    # confirmed by the Guo prefactor (1-1/(2*tau)) at :297), so Chapman-Enskog
+    # on D2Q9 (cs2 = 1/3) gives nu = cs2*(tau - 1/2) and mu = rho*nu.
+    # tau=2, rho=200 -> nu=0.5, mu=100, not the 1 this used to hardcode.
+    # Strictly mu = n*nu with n the local density; rho is the weakly
+    # compressible limit of that, and rms(div u)/rms|grad u| = 0.017 here.
+    nu = (tau - 0.5) / 3.0
+    mu = rho * nu
+    Kp = params['LL']          # elastic constant
     Gamma = params['Gamma']
-    #Ap = _get_attr(ar, "Ap", "A")
-    Ap = 1
-    #Bp = _get_attr(ar, "Bp", "B")
-    Cp = params['CC']
-    zeta = params['zeta']
+    Cp = params['CC']          # coupling constant
+    Ap = Cp                    # `length` below is the nematic correlation length
+    xi = params['xi']          # flow-alignment parameter
+    backflow_on = bool(params.get('backflow_on', True))
+    zeta = params['zeta']              # dipolar activity
+    zeta2 = params.get('zeta2', 0.0)   # quadrupolar activity
 
-    # Only `length` (= length_2 in the original MATLAB) is actually used
-    # downstream, for h/L. The original also derives time_1/length_1/
-    # vel_scale_21 from zeta, but those only ever feed a provisional
-    # vel_scale that gets overwritten later from the measured kinetic
-    # energy -- dropped here so zeta=0 (passive case) doesn't hit a
-    # divide-by-zero for no reason.
+    # Lattice units: h = 1, NOT length/3.
+    #
+    # The solver's derivatives are plain finite differences over lattice
+    # cells (dx = 1, compressiblemass src/lb.hpp:85) and every material
+    # parameter it carries -- LL, CC, xi, zeta, zeta2, and mu via tau -- is
+    # lattice-valued. Dividing derivatives by a physical h while leaving
+    # those parameters alone mixes two unit systems, and because the force
+    # terms carry different numbers of derivatives (1 for the active terms,
+    # 3 for the elastic ones, 2 for viscous) each picks up a different power
+    # of 1/h, so no rescaling of the result can repair it. Measured with
+    # h = length/3 = 0.149 the elastic force came out 285x = 1/h^3 too large
+    # and only 0.68 correlated with the solver's own stored FFx array; with
+    # h = 1 it matches at correlation 0.999999 and rms ratio 1.0002.
+    #
+    # `length` below is kept purely as a normalisation constant for the
+    # plots (the nematic correlation length sqrt(LL/CC), also in lattice
+    # units), which is all the original MATLAB used it for downstream.
     length = np.sqrt(Kp / Ap)
-    h = length / 3
+    h = 1.0
 
     # Leftovers from an earlier run are not harmless: load_combined globs
     # every snapshot_*.npz in out_dir, so a stale file whose frame index
@@ -482,19 +745,44 @@ def run_analysis(
     Kmax = int(np.ceil(np.sqrt(2) * lx / 2))
     K = np.arange(Kmax + 1)
 
+    # zeta/zeta2 in particular: the Large2048 runs differ *only* in zeta2, so
+    # without them on disk an output directory is self-describing by name alone.
     np.savez(
         os.path.join(out_dir, "meta.npz"),
-        kappa=kappa, K=K, S=S, length=length, h=h,
+        kappa=kappa, K=K, S=S, length=length, h=h, LX=lx, LY=ly,
         mu=mu, rho=rho, Gamma=Gamma, Kp=Kp,
+        nu=nu, tau=tau, Cp=Cp, xi=xi, zeta=zeta, zeta2=zeta2,
+        backflow_on=backflow_on,
     )
 
     frame_indices = list(range(starti, ar.num_frames, frame_stride))
+
+    # With clear=False the directory keeps whatever a previous run wrote, so
+    # any frame that already has its snapshot .npz is skipped rather than
+    # recomputed -- re-running the same (starti, frame_stride) after e.g. a
+    # walltime kill picks up where it left off, and re-running a finished
+    # analysis costs nothing but the plots at the end. clear=True has just
+    # wiped out_dir, so nothing is skipped there.
+    if not clear:
+        todo = [
+            i for i in frame_indices
+            if not os.path.exists(os.path.join(out_dir, f"snapshot_{int(i):06d}.npz"))
+        ]
+        nskip = len(frame_indices) - len(todo)
+        if nskip:
+            print(f"skipping {nskip}/{len(frame_indices)} frames already analysed in {out_dir}")
+        frame_indices = todo
+
+    if not frame_indices:
+        print(f"nothing to analyse in {out_dir}")
+        return []
 
     argdicts = [
         dict(
             i=i, path=path, lx=lx, ly=ly, S=S, kappa=kappa,
             mu=mu, rho=rho, zeta=zeta, h=h,
             wname=wname, r=r, out_dir=out_dir,
+            zeta2=zeta2, Cp=Cp, Kp=Kp, xi=xi, backflow_on=backflow_on,
         )
         for i in frame_indices
     ]
@@ -510,13 +798,16 @@ if __name__ == '__main__':
 
     starti = 300
     stride = 10
-    clear = False
+    clear = True
 
     print('hello :-)')
     ncpu = max(int(os.environ['SLURM_CPUS_PER_TASK']), 1)
 
     paths = ['/lustre/astro/chrkold/Bachelor/TestSimulation/Large2048/zD0.0-zQ0.2.dat']
     outs = ['/lustre/astro/rsx187/isolinescalingdata/energy_transfer/test']
+
+    paths = glob.glob('/lustre/astro/chrkold/Bachelor/TestSimulation/Large2048/*.dat')
+    outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/" + p.split('/')[-1] for p in paths]
     
     print(f'in paths are:')
     [print(p) for p in paths]

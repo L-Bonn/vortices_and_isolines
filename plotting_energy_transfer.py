@@ -17,13 +17,26 @@ Figures (numbered to match the original MATLAB driver):
                   (E_u, E_w, E_q) with the mean spectrum +/- 95% band
                   overlaid, plus the raw (non-wavelet) time-averaged
                   Fourier spectrum
-  14,15,16     -- linear PDF contour of the wavelet transfer functions
-                  (TauV, Tau, TauA) with the mean +/- 95% band overlaid
+  14,15,16,22  -- linear PDF contour of the wavelet transfer functions
+                  (TauV viscous, Tau convective, TauA active, TauE
+                  elastic/backflow) with the mean +/- 95% band overlaid.
+                  22 is not in the original and is skipped for snapshots
+                  written before TauE existed.
   17,18,19,20  -- full-domain (non-wavelet) PDFs of velocity, velocity
                   gradient, vorticity, and order, vs a Gaussian fit where
                   the original overlaid one
+  21           -- joint histogram of strain (S_ijS_ij/2) vs rotation (w^2/4),
+                  the 2D stand-in for the 3D Q-R plane; their difference is
+                  the second invariant Q, so the diagonal is Q = 0. Not in
+                  the original. Needs the per-frame `strain2` field, so it is
+                  skipped for snapshots written before that field was added.
   30           -- standalone log-normal reconstruction check for the
                   enstrophy spectrum (diagnostic, kept from the original)
+
+Every figure is written twice: fig<N>.png and fig<N>.pickle, the latter a dict
+of the data actually plotted -- title, axis labels, and the x/y arrays, one
+entry per line for multi-line figures. See _figdata for the exact contract and
+_savefig, which writes both and is the only place a figure gets saved.
 
 Also prints the derived integral length scale, Reynolds number, and Peclet
 number (Lint, Re, Pe), as the original did.
@@ -36,14 +49,18 @@ reconstruction (see plot_transfer_pdf_contours).
 
 import os
 import glob
+import pickle
 
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.colors import LogNorm
+import matplotlib.patheffects as pe
 from scipy.signal import medfilt
 from scipy.stats import kurtosis as _kurtosis
 from scipy.integrate import cumulative_trapezoid
+
 
 
 # ---------------------------------------------------------------------------
@@ -78,6 +95,7 @@ def load_combined(out_dir):
         "rho": float(meta["rho"]),
         "Gamma": float(meta["Gamma"]),
         "Kp": float(meta["Kp"]),
+        "LX": int(meta["LX"]) if "LX" in meta.files else None,
         "EFk_mean": np.mean([snap["EFk"] for snap in snapshots], axis=0),
         "EFw_mean": np.mean([snap["EFw"] for snap in snapshots], axis=0),
         "EFq_mean": np.mean([snap["EFq"] for snap in snapshots], axis=0),
@@ -90,17 +108,103 @@ def load_combined(out_dir):
         "Wstack": np.stack([snap["w"] for snap in snapshots]),
         "Qstack": np.stack([snap["Qmag"] for snap in snapshots]),
     }
+
+    # strain2 postdates the first analysis runs, so snapshots written before it
+    # existed simply don't have it. Load it only if every snapshot does --
+    # histogramming a subset would silently pool a different frame set than
+    # every other figure. plot_strain_rotation_histogram is skipped without it.
+    if all("strain2" in snap.files for snap in snapshots):
+        combined["Sstack"] = np.stack([snap["strain2"] for snap in snapshots])
+        combined["strain2_mean"] = np.array([snap["strain2_mean"] for snap in snapshots])
+    # Optional scalars/params added after the first analysis runs: present only
+    # in snapshots/meta written by the newer code. Same tolerance as strain2 --
+    # the pre-existing `test` directory has neither.
+    if "elasticsource" in snapshots[0].files:
+        combined["elasticsource"] = np.array([snap["elasticsource"] for snap in snapshots])
+    # Time-averaged force spectra (fig 23), one per momentum-equation term.
+    for key in [k for k in snapshots[0].files if k.startswith("EF_force_")]:
+        combined[key] = np.mean([snap[key] for snap in snapshots], axis=0)
+    for key in ("zeta", "zeta2", "xi", "Cp", "nu", "tau"):
+        if key in meta.files:
+            combined[key] = float(meta[key])
+
+    per_scale = ["E_u", "E_w", "E_q", "uwave", "omegawave", "qwave", "TauV", "Tau", "TauA"]
+    if f"TauE_scale1" in snapshots[0].files:
+        per_scale.append("TauE")
     for s in range(1, S + 1):
-        for key in ("E_u", "E_w", "E_q", "uwave", "omegawave", "qwave", "TauV", "Tau", "TauA"):
+        for key in per_scale:
             name = f"{key}_scale{s}"
             combined[name] = np.concatenate([snap[name].ravel() for snap in snapshots])
 
     return combined
 
 
-def _savefig(fig, save_dir, name):
+def _savefig(fig, save_dir, name, data):
+    """Write <name>.png and, beside it, <name>.pickle holding the data plotted.
+
+    `data` is required, not optional: this is the one place every figure in this
+    module is written, so requiring it here is what guarantees a figure can't be
+    added later without its data file. Validated before writing so a mismatched
+    x/y pair fails here rather than in whoever loads the pickle months later.
+    """
+    _validate_figdata(name, data)
     fig.savefig(os.path.join(save_dir, f"{name}.png"), dpi=150, bbox_inches="tight")
     plt.close(fig)
+    with open(os.path.join(save_dir, f"{name}.pickle"), "wb") as fh:
+        pickle.dump(data, fh)
+
+
+def _validate_figdata(name, data):
+    """Check one figure's data dict against the contract documented in _figdata."""
+    missing = {"title", "xlabel", "ylabel", "xdata", "ydata"} - set(data)
+    if missing:
+        raise ValueError(f"{name}: figure data missing {sorted(missing)}")
+
+    x, y = data["xdata"], data["ydata"]
+    if isinstance(y, dict) != isinstance(x, dict):
+        raise ValueError(f"{name}: xdata and ydata must both be dicts or both arrays")
+
+    if isinstance(y, dict):
+        if set(x) != set(y):
+            raise ValueError(f"{name}: xdata keys {sorted(x)} != ydata keys {sorted(y)}")
+        pairs = [(x[k], y[k], f" for key {k!r}") for k in y]
+    else:
+        pairs = [(x, y, "")]
+    for xi, yi, where in pairs:
+        if len(xi) != len(yi):
+            raise ValueError(f"{name}: len(xdata)={len(xi)} != len(ydata)={len(yi)}{where}")
+
+
+def _figdata(title, xlabel, ylabel, xdata, ydata, **extra):
+    """Assemble one figure's data dict.
+
+    Contract (see also the module docstring):
+      title/xlabel/ylabel  strings, as set on the axes
+      xdata/ydata          a plain array for a single-line figure, or a dict
+                           {line key: array} for several lines -- and then both
+                           are dicts, with identical keys, so a consumer never
+                           has to type-check. Passing one shared `xdata` array
+                           alongside a `ydata` dict mirrors it to every key.
+      extra                optional xscale/yscale/labels/surface/scalars/norm
+
+    Every array is copied. Much of what gets passed here is a slice or view of
+    the big pooled arrays in `combined`, and pickling a view would drag its
+    whole multi-GB base array into the file.
+    """
+    arr = lambda a: np.array(a, dtype=float)
+
+    if isinstance(ydata, dict):
+        ydata = {k: arr(v) for k, v in ydata.items()}
+        xdata = ({k: arr(xdata) for k in ydata} if not isinstance(xdata, dict)
+                 else {k: arr(v) for k, v in xdata.items()})
+    else:
+        xdata, ydata = arr(xdata), arr(ydata)
+
+    if "surface" in extra:
+        extra["surface"] = {k: arr(v) for k, v in extra["surface"].items()}
+
+    return dict(title=title, xlabel=xlabel, ylabel=ylabel,
+                xdata=xdata, ydata=ydata, **extra)
 
 
 def _hist_pdf(x, nbins):
@@ -110,7 +214,7 @@ def _hist_pdf(x, nbins):
     counts, edges = np.histogram(x, bins=nbins)
     centers = 0.5 * (edges[:-1] + edges[1:])
     counts = counts.astype(float)
-    return centers, counts / np.trapz(counts, centers)
+    return centers, counts / np.trapezoid(counts, centers)
 
 
 def _smooth(y, window=5):
@@ -122,6 +226,23 @@ def _smooth(y, window=5):
     pad = window // 2
     ypad = np.pad(y, pad, mode="edge")
     return np.convolve(ypad, kernel, mode="valid")[: len(y)]
+
+
+def _scale_colors(nscales):
+    """One colour per dyadic scale, sampled across viridis.
+
+    Not the default property cycle: that only has 10 colours, and S here is
+    floor(log2(LX)) = 11 at LX=2048, so the finest and coarsest scale would
+    otherwise be drawn in the same colour.
+    """
+    return plt.cm.viridis(np.linspace(0, 1, nscales))
+
+
+def _scale_label(s, kappa_len):
+    """Legend entry for scale s: the scale index plus its dimensionless
+    wavenumber, which is the x-axis of the companion mean/flatness figures.
+    """
+    return rf"$s={s}$, $\kappa L={kappa_len:.2g}$"
 
 
 def _gaussian_pdf(x, mean, std):
@@ -172,7 +293,7 @@ def _reconstruct_lognormal_pdf_grid(centers_log, pdf_log, nint=50):
     pdf_int = np.interp(grid, centers_log, pdf_log_sm)
 
     pdf_lin = pdf_int / np.exp(grid)
-    pdf_lin = pdf_lin / np.trapz(pdf_lin, np.exp(grid))
+    pdf_lin = pdf_lin / np.trapezoid(pdf_lin, np.exp(grid))
 
     pdf_lin[0] = 0.0  # boundary artifact, zeroed same as the original
     pdf_lin = pdf_lin / pdf_lin.max()
@@ -189,7 +310,7 @@ def _reconstruct_linear_pdf_grid(centers, pdf, nint=50):
     grid = np.linspace(centers.min(), centers.max(), nint)
     pdf_sm = _smooth(pdf)
     pdf_int = np.interp(grid, centers, pdf_sm)
-    pdf_int = pdf_int / np.trapz(pdf_int, grid)
+    pdf_int = pdf_int / np.trapezoid(pdf_int, grid)
     return grid, pdf_int
 
 
@@ -239,25 +360,40 @@ def plot_wavelet_coefficient_stats(combined, save_dir):
          "flatness(wavelet_q)", "flatness of wavelet order coeffs"),
     ]
 
+    norm = dict(vel_scale=vel_scale, length=length)
+    figdata = {}
+
     for stats, pdf_fig, mean_fig, kurt_fig, pdf_xlabel, pdf_title, mean_ylabel, mean_title, kurt_ylabel, kurt_title in groups:
         scales = sorted(stats)
 
         fig, ax = plt.subplots()
-        for s in scales:
+        xs, ys, labels = {}, {}, {}
+        for color, s in zip(_scale_colors(len(scales)), scales):
             st = stats[s]
-            ax.semilogy(st["centers"] / st["std"], st["pdf"])
+            key = f"scale{s}"
+            xs[key] = st["centers"] / st["std"]
+            ys[key] = st["pdf"]
+            labels[key] = _scale_label(s, kappa[s - 1] * length)
+            ax.semilogy(xs[key], ys[key], color=color, label=labels[key])
         ax.set_xlabel(pdf_xlabel); ax.set_ylabel("PDF"); ax.set_title(pdf_title)
-        _savefig(fig, save_dir, f"fig{pdf_fig}")
+        ax.legend(fontsize=8, ncol=2)
+        figdata[f"fig{pdf_fig}"] = _figdata(pdf_title, pdf_xlabel, "PDF", xs, ys,
+                                            yscale="log", labels=labels, norm=norm)
+        _savefig(fig, save_dir, f"fig{pdf_fig}", figdata[f"fig{pdf_fig}"])
 
-        fig, ax = plt.subplots()
-        ax.plot(kappa * length, [stats[s]["mean"] for s in scales], "o-")
-        ax.set_xlabel("kappa*L_zeta"); ax.set_ylabel(mean_ylabel); ax.set_title(mean_title)
-        _savefig(fig, save_dir, f"fig{mean_fig}")
+        for fignum, stat_key, ylabel, title, style in [
+            (mean_fig, "mean", mean_ylabel, mean_title, "o-"),
+            (kurt_fig, "kurt", kurt_ylabel, kurt_title, "s-"),
+        ]:
+            x = kappa * length
+            y = [stats[s][stat_key] for s in scales]
+            fig, ax = plt.subplots()
+            ax.plot(x, y, style)
+            ax.set_xlabel("kappa*L_zeta"); ax.set_ylabel(ylabel); ax.set_title(title)
+            figdata[f"fig{fignum}"] = _figdata(title, "kappa*L_zeta", ylabel, x, y, norm=norm)
+            _savefig(fig, save_dir, f"fig{fignum}", figdata[f"fig{fignum}"])
 
-        fig, ax = plt.subplots()
-        ax.plot(kappa * length, [stats[s]["kurt"] for s in scales], "s-")
-        ax.set_xlabel("kappa*L_zeta"); ax.set_ylabel(kurt_ylabel); ax.set_title(kurt_title)
-        _savefig(fig, save_dir, f"fig{kurt_fig}")
+    return figdata
 
 
 # ---------------------------------------------------------------------------
@@ -290,6 +426,8 @@ def plot_spectral_pdf_contours(combined, save_dir, nint=50):
     }
 
     fig30, ax30 = plt.subplots()
+    figdata = {}
+    xs30, ys30, labels30 = {}, {}, {}
 
     for key, spec in specs.items():
         grids, pdfs, means, lowers, uppers = [], [], [], [], []
@@ -305,7 +443,12 @@ def plot_spectral_pdf_contours(combined, save_dir, nint=50):
             means.append(np.mean(x)); lowers.append(lo); uppers.append(hi)
 
             if key == "E_w":
-                ax30.loglog(np.exp(grid), pdf_grid, "o-")
+                skey = f"scale{s}"
+                xs30[skey] = np.exp(grid)
+                ys30[skey] = pdf_grid
+                labels30[skey] = _scale_label(s, kappa_len[s - 1])
+                ax30.loglog(xs30[skey], ys30[skey], "o-",
+                            color=_scale_colors(S)[s - 1], label=labels30[skey])
 
         grids = np.array(grids)
         pdfs = np.array(pdfs)
@@ -323,31 +466,68 @@ def plot_spectral_pdf_contours(combined, save_dir, nint=50):
             ax.loglog(K * length, raw, "g", lw=2)
 
         ax.set_xlabel("kappa*length"); ax.set_ylabel(spec["ylabel"])
-        _savefig(fig, save_dir, f"fig{spec['fignum']}")
+
+        name = f"fig{spec['fignum']}"
+        figdata[name] = _figdata(
+            "", "kappa*length", spec["ylabel"],
+            {"mean": kappa_len, "lower95": kappa_len, "upper95": kappa_len,
+             "fourier": K * length},
+            {"mean": means, "lower95": lowers, "upper95": uppers, "fourier": raw},
+            xscale="log", yscale="log",
+            labels={"mean": "mean spectrum", "lower95": "2.5th percentile",
+                    "upper95": "97.5th percentile", "fourier": "Fourier spectrum"},
+            # z positive; the figure renders -pdfs to get dark-on-light in gray
+            surface={"x": kappa_grid, "y": np.exp(grids), "z": pdfs},
+            norm=dict(vel_scale=vel_scale, length=length, spectrum=spec["norm"]),
+        )
+        _savefig(fig, save_dir, name, figdata[name])
 
     ax30.set_xlabel("E_w"); ax30.set_ylabel("PDF (reconstructed)")
-    _savefig(fig30, save_dir, "fig30")
+    ax30.legend(fontsize=8, ncol=2)
+    figdata["fig30"] = _figdata("", "E_w", "PDF (reconstructed)", xs30, ys30,
+                                xscale="log", yscale="log", labels=labels30,
+                                norm=dict(vel_scale=vel_scale, length=length,
+                                          spectrum=specs["E_w"]["norm"]))
+    _savefig(fig30, save_dir, "fig30", figdata["fig30"])
+    return figdata
 
 
 # ---------------------------------------------------------------------------
-# Figures 14, 15, 16: wavelet transfer-function PDF contours
+# Figures 14, 15, 16, 22: wavelet transfer-function PDF contours
 # ---------------------------------------------------------------------------
+
+_CHANNEL_TITLES = {
+    "TauV": "viscous transfer",
+    "Tau": "convective transfer",
+    "TauA": "active injection",
+    "TauE": "elastic/backflow transfer",
+}
 
 def plot_transfer_pdf_contours(combined, save_dir, nint=50):
-    """Figures 14 (TauV), 15 (Tau), 16 (TauA): linear-space PDF contour of
-    the wavelet transfer functions vs scale, with the mean +/- 95% band
-    overlaid.
+    """Figures 14 (TauV, viscous), 15 (Tau, convective), 16 (TauA, active) and
+    22 (TauE, elastic/backflow): linear-space PDF contour of the wavelet
+    transfer functions vs scale, with the mean +/- 95% band overlaid.
+
+    Fig 22 is skipped for snapshots written before TauE existed -- see
+    load_combined.
     """
     kappa = combined["kappa"]
     length = combined["length"]
     mu = combined["mu"]
     S = len(kappa)
     vel_scale = np.sqrt(2 * np.mean(combined["kinenergy"]))
-    norm = mu * vel_scale**2 / length  # matches the original: all three use the viscous normalization
+    norm = mu * vel_scale**2 / length  # matches the original: all channels use the viscous normalization
     nbins_base = [200, 100, 100, 50, 5, 15, 10, 8, 4]
     kappa_len = kappa * length
+    # Activity, so a pickle records which run of the zeta2 sweep it came from.
+    activity = {k: combined[k] for k in ("zeta", "zeta2") if k in combined}
 
-    for key, fignum in [("TauV", 14), ("Tau", 15), ("TauA", 16)]:
+    channels = [("TauV", 14), ("Tau", 15), ("TauA", 16)]
+    if "TauE_scale1" in combined:
+        channels.append(("TauE", 22))
+
+    figdata = {}
+    for key, fignum in channels:
         grids, pdfs, means, lowers, uppers = [], [], [], [], []
         for s in range(1, S + 1):
             x = combined[f"{key}_scale{s}"] / norm
@@ -370,8 +550,26 @@ def plot_transfer_pdf_contours(combined, save_dir, nint=50):
         ax.plot(kappa_len, means, "r-o", lw=3, mfc="w", mec="k", ms=7)
         ax.plot(kappa_len, lowers, "r--", lw=3)
         ax.plot(kappa_len, uppers, "r--", lw=3)
-        ax.set_xlabel("kappa*length"); ax.set_ylabel(key)
-        _savefig(fig, save_dir, f"fig{fignum}")
+        title = _CHANNEL_TITLES[key]
+        if activity:
+            title += "  (" + ", ".join(f"{k}={v:g}" for k, v in activity.items()) + ")"
+        ax.set_xlabel("kappa*length"); ax.set_ylabel(key); ax.set_title(title)
+
+        name = f"fig{fignum}"
+        figdata[name] = _figdata(
+            title, "kappa*length", key,
+            kappa_len,  # all three curves share this x; _figdata mirrors it
+            {"mean": means, "lower95": lowers, "upper95": uppers},
+            xscale="log",
+            labels={"mean": f"mean {key}", "lower95": "2.5th percentile",
+                    "upper95": "97.5th percentile"},
+            # z positive; the figure renders -pdfs to get dark-on-light in gray
+            surface={"x": kappa_grid, "y": grids, "z": pdfs},
+            norm=dict(vel_scale=vel_scale, length=length, transfer=norm, **activity),
+        )
+        _savefig(fig, save_dir, name, figdata[name])
+
+    return figdata
 
 
 # ---------------------------------------------------------------------------
@@ -387,49 +585,256 @@ def plot_fullscale_pdfs(combined, save_dir):
     length = combined["length"]
     h = combined["h"]
 
-    Ustack = combined["Ustack"]  # (frame, y, x)
+    Ustack = combined["Ustack"]  # (frame, x, y)
     Wstack = combined["Wstack"]
     Qstack = combined["Qstack"]
+
+    figdata = {}
+    norm = dict(vel_scale=vel_scale, length=length)
 
     # velocity
     stat_u = Ustack.ravel() / vel_scale
     centers_u, pdf_u = _hist_pdf(stat_u, 200)
     mean_u, std_u = np.mean(stat_u), np.std(stat_u)
+    gauss_u = _gaussian_pdf(centers_u, mean_u, std_u)
     fig, ax = plt.subplots()
     ax.semilogy(centers_u, pdf_u, "k")
-    ax.semilogy(centers_u, _gaussian_pdf(centers_u, mean_u, std_u), "r--")
-    ax.set_xlabel("u/u_zeta"); ax.set_ylabel("PDF"); ax.set_title("PDF full scale velocity")
-    _savefig(fig, save_dir, "fig17")
+    ax.semilogy(centers_u, gauss_u, "r--")
+    title = "PDF full scale velocity"
+    ax.set_xlabel("u/u_zeta"); ax.set_ylabel("PDF"); ax.set_title(title)
+    figdata["fig17"] = _figdata(title, "u/u_zeta", "PDF", centers_u,
+                                {"pdf": pdf_u, "gaussian": gauss_u}, yscale="log",
+                                labels={"pdf": "measured", "gaussian": "Gaussian fit"},
+                                norm=norm)
+    _savefig(fig, save_dir, "fig17", figdata["fig17"])
 
-    # velocity gradient: du/dx per frame (axis=2 is "x", matching grad2's
-    # axis convention), then pooled across all frames
-    dudx = np.gradient(Ustack, h, axis=2)
+    # velocity gradient: du/dx per frame. Ustack is (frame, x, y) -- massPy's
+    # layout, see analysis_energy_transfer.grad2 -- so "x" is axis 1, not 2.
+    dudx = np.gradient(Ustack, h, axis=1)
     stat_ux = dudx.ravel() * length / vel_scale
     centers_ux, pdf_ux = _hist_pdf(stat_ux, 300)
     fig, ax = plt.subplots()
     ax.plot(centers_ux, pdf_ux, "k")
-    ax.set_xlabel(r"$\partial u_1/\partial x \,/\, (u_\zeta/L_\zeta)$")
-    ax.set_ylabel("PDF"); ax.set_title("PDF full scale velocity gradient")
-    _savefig(fig, save_dir, "fig18")
+    xlabel = r"$\partial u_1/\partial x \,/\, (u_\zeta/L_\zeta)$"
+    title = "PDF full scale velocity gradient"
+    ax.set_xlabel(xlabel); ax.set_ylabel("PDF"); ax.set_title(title)
+    figdata["fig18"] = _figdata(title, xlabel, "PDF", centers_ux, pdf_ux, norm=norm)
+    _savefig(fig, save_dir, "fig18", figdata["fig18"])
 
     # vorticity
     stat_w = Wstack.ravel() / (vel_scale / length)
     centers_w, pdf_w = _hist_pdf(stat_w, 200)
     pdf_w_sm = _smooth(pdf_w)
     mean_w, std_w = np.mean(stat_w), np.std(stat_w)
+    gauss_w = _gaussian_pdf(centers_w, mean_w, std_w)
     fig, ax = plt.subplots()
     ax.semilogy(centers_w, pdf_w_sm, "k")
-    ax.semilogy(centers_w, _gaussian_pdf(centers_w, mean_w, std_w), "r--")
-    ax.set_xlabel("w*L_zeta/u_zeta"); ax.set_ylabel("PDF"); ax.set_title("PDF full scale vorticity")
-    _savefig(fig, save_dir, "fig19")
+    ax.semilogy(centers_w, gauss_w, "r--")
+    title = "PDF full scale vorticity"
+    ax.set_xlabel("w*L_zeta/u_zeta"); ax.set_ylabel("PDF"); ax.set_title(title)
+    # 'pdf' is the smoothed curve, i.e. what the figure actually draws; the raw
+    # histogram goes alongside it rather than being dropped.
+    figdata["fig19"] = _figdata(title, "w*L_zeta/u_zeta", "PDF", centers_w,
+                                {"pdf": pdf_w_sm, "pdf_raw": pdf_w, "gaussian": gauss_w},
+                                yscale="log",
+                                labels={"pdf": "measured (smoothed)",
+                                        "pdf_raw": "measured (unsmoothed, not drawn)",
+                                        "gaussian": "Gaussian fit"},
+                                norm=norm)
+    _savefig(fig, save_dir, "fig19", figdata["fig19"])
 
     # order
     stat_q = Qstack.ravel()
     centers_q, pdf_q = _hist_pdf(stat_q, 200)
     fig, ax = plt.subplots()
     ax.semilogy(centers_q, pdf_q, "g")
-    ax.set_xlabel("Q"); ax.set_ylabel("PDF"); ax.set_title("PDF full scale order")
-    _savefig(fig, save_dir, "fig20")
+    title = "PDF full scale order"
+    ax.set_xlabel("Q"); ax.set_ylabel("PDF"); ax.set_title(title)
+    figdata["fig20"] = _figdata(title, "Q", "PDF", centers_q, pdf_q, yscale="log")
+    _savefig(fig, save_dir, "fig20", figdata["fig20"])
+
+    return figdata
+
+
+# ---------------------------------------------------------------------------
+# Figure 23: isotropic power spectrum of each force term
+# ---------------------------------------------------------------------------
+
+_FORCE_LABELS = [
+    ("visc", r"viscous  $\nabla\cdot(2\mu S)$", "tab:blue", "-"),
+    ("conv", r"convective  $\rho\,u\cdot\nabla u$", "tab:green", "-"),
+    ("act", r"active  $\zeta_2\,Q\cdot(\nabla\cdot Q)$", "tab:red", "-"),
+    ("elas", r"elastic/backflow  $\nabla\cdot\sigma_{el}$", "tab:orange", "-"),
+    ("total", "sum of all four", "k", "--"),
+]
+
+
+def plot_force_spectra(combined, save_dir):
+    """Figure 23: isotropic power spectrum of every term in the momentum
+    equation, on one set of axes.
+
+    Each curve is the shell-averaged |F(k)|^2 of one force field, computed
+    per frame by radial_spectrum_2d (the same anti-aliased shell binning used
+    for the velocity/vorticity/order spectra) and averaged over frames. It
+    answers "at which scales does each term live", which the scalar
+    dissipation/activesource/elasticsource numbers cannot.
+
+    Note radial_spectrum_2d applies the factor 1/2 for a two-component
+    field, as it does for the kinetic-energy spectrum -- a constant, so it
+    shifts every curve here equally.
+
+    `total` is the sum of the four force fields before transforming, so the
+    gap between it and the individual curves is genuine cancellation between
+    terms at that scale, not a plotting artifact. It is not itself a solver
+    quantity: the solver's own force excludes the viscous term, which is
+    implicit in the LB collision.
+
+    Skipped for snapshots written before these spectra existed.
+    """
+    K = combined["K"]
+    length = combined["length"]
+
+    # K runs to ceil(sqrt(2)*LX/2), i.e. into the corners of the Fourier
+    # square, where the shells are only partly filled and the last few are
+    # empty. Those zeros drag a log axis down by tens of decades and squash
+    # everything real into the top sliver, so cut at the Nyquist wavenumber.
+    kmax = combined["LX"] // 2 if combined.get("LX") else int(len(K) / np.sqrt(2))
+    sel = K <= kmax
+    K = K[sel]
+    x = K * length
+
+    fig, ax = plt.subplots()
+    xs, ys, labels = {}, {}, {}
+    for key, label, color, style in _FORCE_LABELS:
+        name = f"EF_force_{key}"
+        if name not in combined:
+            continue
+        y = combined[name][sel]
+        with np.errstate(divide="ignore"):
+            ax.loglog(x, y, style, color=color, lw=2 if style == "-" else 1.6, label=label)
+        xs[key] = x
+        ys[key] = y
+        labels[key] = label
+
+    ax.set_xlabel(r"$k\,L_\zeta$")
+    ax.set_ylabel(r"$E_F(k)$   (force power spectrum)")
+    title = "force spectra by term"
+    activity = {k: combined[k] for k in ("zeta", "zeta2") if k in combined}
+    if activity:
+        title += "  (" + ", ".join(f"{k}={v:g}" for k, v in activity.items()) + ")"
+    ax.set_title(title)
+    ax.legend(fontsize=8)
+
+    figdata = {"fig23": _figdata(title, r"$k\,L_\zeta$", "E_F(k)", xs, ys,
+                                xscale="log", yscale="log", labels=labels,
+                                norm=dict(length=length, **activity))}
+    _savefig(fig, save_dir, "fig23", figdata["fig23"])
+    return figdata
+
+
+# ---------------------------------------------------------------------------
+# Figure 21: joint histogram of the velocity-gradient invariants
+# ---------------------------------------------------------------------------
+
+def plot_strain_rotation_histogram(combined, save_dir, nbins=200, qhi=99.5):
+    """Figure 21: joint PDF of strain (S_ij S_ij / 2) against rotation
+    (w^2 / 4), the 2D stand-in for the 3D Q-R plane.
+
+    The second invariant of the velocity gradient is Q = w^2/4 - S_ijS_ij/2,
+    i.e. the difference of these two axes, so the diagonal y = x is the Q = 0
+    (Okubo-Weiss) line: above it the flow is rotation-dominated (vortex
+    cores), below it strain-dominated.
+
+    There is deliberately no R axis. For a strictly 2D flow the third
+    invariant vanishes identically -- embedding the 2x2 gradient tensor in 3D
+    leaves a zero row and column, so det(A_3x3) = 0 -- and Cayley-Hamilton
+    makes tr(A^3) = t^3 - 3td a function of the trace and determinant, so any
+    "R" built from a 2x2 tensor carries no information the (P, Q) pair
+    doesn't already have. Measured on frame 300 of the LX=2048 run,
+    rms(R)/rms(Q)^(3/2) = 0.03, and that residual comes from the leftover
+    numerical divergence rather than from the flow.
+
+    Needs the per-frame `strain2` field, which snapshots written before it was
+    added don't carry -- see load_combined.
+    """
+    length = combined["length"]
+    Wstack = combined["Wstack"]
+    Sstack = combined["Sstack"]
+
+    # Time-mean strain magnitude: the conventional normalization for this
+    # plane, and it puts the Q = 0 line at 45 degrees.
+    s2_mean = float(np.mean(combined["strain2_mean"]))
+
+    # Bin edges from the first frame's percentiles, then accumulate the
+    # histogram frame by frame. Pooling first would build a ~500M-element
+    # pair of temporaries at LX=2048 for an identical result.
+    # One shared range for both axes, so Q = 0 is a true 45-degree diagonal and
+    # equal distances from it mean equally strain- or rotation-dominated.
+    x0 = Sstack[0].ravel() / (2 * s2_mean)
+    y0 = Wstack[0].ravel() ** 2 / (4 * s2_mean)
+    hi = float(max(np.percentile(x0, qhi), np.percentile(y0, qhi)))
+    edges = np.linspace(0, hi, nbins + 1)
+
+    counts = np.zeros((nbins, nbins))
+    rotation_dominated = 0
+    clipped = 0
+    npoints = 0
+    for Sframe, Wframe in zip(Sstack, Wstack):
+        x = Sframe.ravel() / (2 * s2_mean)
+        y = Wframe.ravel() ** 2 / (4 * s2_mean)
+        counts += np.histogram2d(x, y, bins=(edges, edges))[0]
+        rotation_dominated += int(np.count_nonzero(y > x))
+        clipped += int(np.count_nonzero((x > hi) | (y > hi)))
+        npoints += x.size
+
+    # The percentile cut keeps the far tail from flattening the whole plot;
+    # say how much it drops rather than letting it look like full coverage.
+    print(f"fig21: binned to [0, {hi:.3g}] on both axes, "
+          f"{clipped / npoints:.3%} of samples outside")
+
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    xc = yc = centers
+    pdf = counts / (counts.sum() * np.diff(edges)[0] ** 2)
+
+    fig, ax = plt.subplots()
+    masked = np.ma.masked_where(pdf <= 0, pdf)  # LogNorm can't take zeros
+    mesh = ax.pcolormesh(xc, yc, masked.T, norm=LogNorm(), shading="gouraud",
+                         cmap="magma")
+    fig.colorbar(mesh, ax=ax, label="joint PDF")
+
+    # The diagonal crosses both the dark end of the colormap and the empty
+    # white corner, so plain white would vanish over part of its own length --
+    # outline it (and the label) instead of picking one background to lose to.
+    ax.plot([0, hi], [0, hi], "w--", lw=1.6,
+            path_effects=[pe.Stroke(linewidth=2.6, foreground="k"), pe.Normal()])
+    # Anchored low on the diagonal: the tail sets `hi`, so the upper half of
+    # the box is mostly empty and a label out there reads as detached. Boxed
+    # rather than stroked -- an outline heavy enough to carry over the dark end
+    # of the colormap closes up the glyphs at this size.
+    ax.annotate("$Q=0$", xy=(0.22 * hi, 0.22 * hi), xytext=(10, -20),
+                textcoords="offset points", color="k", fontsize=10, rotation=45,
+                bbox=dict(boxstyle="round,pad=0.25", fc="w", ec="0.5", alpha=0.85))
+    ax.set_xlim(0, hi); ax.set_ylim(0, hi)
+    ax.set_aspect("equal")
+    xlabel = r"$S_{ij}S_{ij}/2\,/\,\langle S_{ij}S_{ij}\rangle$  (strain)"
+    ylabel = r"$\omega^2/4\,/\,\langle S_{ij}S_{ij}\rangle$  (rotation)"
+    title = f"strain vs rotation, {rotation_dominated / npoints:.1%} rotation-dominated"
+    ax.set_xlabel(xlabel); ax.set_ylabel(ylabel); ax.set_title(title)
+
+    figdata = {"fig21": _figdata(
+        title, xlabel, ylabel,
+        {"q_zero": [0, hi]}, {"q_zero": [0, hi]},
+        labels={"q_zero": "$Q=0$"},
+        # z unmasked and indexed z[i, j] <-> x[i], y[j]; the figure draws z.T
+        # because pcolormesh wants (row, col) = (y, x).
+        surface={"x": xc, "y": yc, "z": pdf},
+        scalars=dict(rotation_dominated_fraction=rotation_dominated / npoints,
+                     axis_max=hi, clipped_fraction=clipped / npoints,
+                     strain2_mean=s2_mean, nsamples=npoints),
+        norm=dict(strain2_mean=s2_mean),
+    )}
+    _savefig(fig, save_dir, "fig21", figdata["fig21"])
+    return figdata
 
 
 # ---------------------------------------------------------------------------
@@ -455,23 +860,40 @@ def make_all_plots(out_dir, save_dir=None):
     """Load combined.npz from out_dir and reproduce every figure group from
     the original MATLAB driver, saved as fig<N>.png under save_dir (defaults
     to out_dir).
+
+    Each figure also gets a fig<N>.pickle beside its PNG holding the data
+    plotted (title/labels/x/y, see _figdata). Returns those dicts too, keyed by
+    figure name, so a caller already in this session doesn't have to load them
+    back off disk.
     """
     combined = load_combined(out_dir)
     if save_dir is None:
         save_dir = out_dir
     os.makedirs(save_dir, exist_ok=True)
 
-    plot_wavelet_coefficient_stats(combined, save_dir)
-    plot_spectral_pdf_contours(combined, save_dir)
-    plot_transfer_pdf_contours(combined, save_dir)
-    plot_fullscale_pdfs(combined, save_dir)
+    figdata = {}
+    figdata.update(plot_wavelet_coefficient_stats(combined, save_dir))
+    figdata.update(plot_spectral_pdf_contours(combined, save_dir))
+    figdata.update(plot_transfer_pdf_contours(combined, save_dir))
+    figdata.update(plot_fullscale_pdfs(combined, save_dir))
+    if "EF_force_visc" in combined:
+        figdata.update(plot_force_spectra(combined, save_dir))
+    else:
+        print("fig23 skipped: no EF_force_* in snapshots -- re-run the analysis "
+              "with clear=True to write them")
+    if "Sstack" in combined:
+        figdata.update(plot_strain_rotation_histogram(combined, save_dir))
+    else:
+        print("fig21 skipped: no strain2 in snapshots -- re-run the analysis "
+              "with clear=True to write it")
 
     scales = compute_integral_scales(combined)
     print(f"vel_scale = {scales['vel_scale']:.6g}")
     print(f"Lint = {scales['Lint']:.6g}")
     print(f"Re = {scales['Re']:.6g}")
     print(f"Pe = {scales['Pe']:.6g}")
-    return combined, scales
+    print(f"wrote {len(figdata)} figures + .pickle data files to {save_dir}")
+    return combined, scales, figdata
 
 
 if __name__ == "__main__":
