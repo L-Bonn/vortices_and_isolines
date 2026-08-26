@@ -45,9 +45,8 @@ def writevortpath(path, folder, overwrite=False, scalarjson=False):
 
     nfiles = len(os.listdir(path))
     print(nfiles, flush=True)
-    #if nfiles!=182: 
-        #print("skipped due to wrong amount of files", flush=True)
-        #continue
+
+
     nframe = ar.num_frames
     frameis = np.arange(nframe)#[::10]
 
@@ -109,10 +108,11 @@ print(f"overwrite: {overwrite}, scalarjson: {scalarjson}", flush=True)
 #folder = "polar/testgam"
 folder = "polar/warm_L2048_gam2"
 folder = "Self_Propulsion_Bacteria"
+folder = "frictionscanlong"
 
 datapath = f'/lustre/astro/rsx187/mmout/{folder}/*'
-datapath = f'/lustre/astro/rsx187/{folder}/*'
-datapath = f'/lustre/astro/nielsdg/{folder}/*'
+#datapath = f'/lustre/astro/rsx187/{folder}/*'
+#datapath = f'/lustre/astro/nielsdg/{folder}/*'
 #datapath = f'/lustre/astro/kpr279/{folder}/*'
 
 

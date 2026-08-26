@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=ANAL
-#SBATCH --partition=astro3_long
+#SBATCH --partition=astro3_short
 #SBATCH --nodes=1
 #SBATCH --mem=250G
 #SBATCH --account=astro
