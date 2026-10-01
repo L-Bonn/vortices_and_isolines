@@ -15,7 +15,9 @@ The force terms here are matched term-for-term against the solver source,
 /lustre/hpc/astro/rsx187/nematic.cpp, which carries FOUR contributions to
 the momentum equation, all reproduced below:
 
-  viscous              implicit in the LB collision; mu = rho*cs2*(tau-1/2)
+  viscous              implicit in the LB collision; mu = rho*cs2*tau (the
+                       scheme is trapezoidal, so there is no -1/2 -- see the
+                       viscosity note in run_analysis)
   convective           the usual inertial term
   active, dipolar      through the stress, sigma_a = -zeta*Q      (:135,:139)
   active, quadrupolar  as a body force, f = +zeta2*(Q.d)          (:276-280)
@@ -39,12 +41,18 @@ import sys
 import glob
 import shutil
 import warnings
+import traceback
 import multiprocessing as _multiprocessing
 
 import numpy as np
 import pywt
-sys.path.append('/groups/astro/rsx187/massPy')
-import massPy as mp
+
+# Archive reading lives in archive_readers, shared with run_stats.py, so the
+# four formats (massPy .json, massPynpz .npz, Julia .jld2, OpenFOAM cases) are
+# detected and read through one copy. It also maps each solver's parameter
+# names onto the ones used below -- read the convention notes there before
+# trusting a force channel on a format other than the C++ one.
+from archive_readers import _detect_format, _open_run, _read_frame_fields, model_params
 
 import plotting_energy_transfer as pet
 
@@ -65,19 +73,39 @@ def _get_attr(obj, *names):
     raise AttributeError(f"none of {names} found on {obj!r}; available: {available}")
 
 
-def load_snapshot(ar, i: int, lx, ly):
-    """Read frame `i` from the archive and return (vx, vy, Qxx, Qxy) as NX x NY arrays.
+def load_snapshot(path, fmt, key, lx, ly, rho_const=None):
+    """Read one frame and return (vx, vy, Qxx, Qxy, n) as lx x ly arrays.
 
-    Qxy is massPy's Qyx (the tensor is symmetric, Qxy == Qyx).
+    Qxy is the solver's Qyx (the tensor is symmetric, Qxy == Qyx). `n` is the
+    density, needed for the pressure term p = cs2*n of the Fourier-space energy
+    balance (fig 24/25).
 
-    Attribute names below (QQxx/QQyx/vx/vy) match the massPy Frame
-    convention -- verify once massPy is installed and adjust if different.
+    All four archive formats go through archive_readers, which papers over the
+    differences: the .dat archives store only the LB distribution and the
+    moments are taken from it, the .npz ones store vx/vy/density directly, the
+    Julia .jld2 ones store velocity/density/Q as HDF5 arrays, and an OpenFOAM
+    case stores ascii U/Q per time directory with no density field at all (its
+    rho is a case constant).
     """
-    frame = ar._read_frame(i)
+    vx, vy, n, _mask, Qxx, Qxy = _read_frame_fields(path, fmt, key, lx, ly, rho_const)
+    if Qxx is None:
+        raise ValueError(f'{path}: frame {key} has no Q field; the force '
+                         'decomposition needs it')
+    f64 = lambda a: np.asarray(a, dtype=float).reshape(lx, ly)
+    return f64(vx), f64(vy), f64(Qxx), f64(Qxy), f64(n)
 
-    Qxx, Qyx = frame.QQxx.reshape(lx, ly), frame.QQyx.reshape(lx, ly)
-    vx, vy = mp.base_modules.flow.velocity(frame.ff, lx, ly)
-    return vx, vy, Qxx, Qyx
+
+def _snap_name(key):
+    """Snapshot filename for a frame key.
+
+    Integer keys keep the original zero-padded form, so directories written by
+    the earlier massPy-only version still match and the resume check in
+    run_analysis still finds them. OpenFOAM time directories are names, not
+    indices, so those are used verbatim with any '.' made filename-safe.
+    """
+    if isinstance(key, (int, np.integer)):
+        return f'snapshot_{int(key):06d}.npz'
+    return f'snapshot_{str(key).replace(".", "p")}.npz'
 
 
 # ---------------------------------------------------------------------------
@@ -410,6 +438,57 @@ def radial_spectrum_2d(fields, N: int, r: int = 3):
     return EFk, K
 
 
+def radial_cospectrum_2d(fields_a, fields_b, N: int, r: int = 3):
+    """Isotropic shell-averaged CO-spectrum Re(a_hat* . b_hat).
+
+    Same shell binning as radial_spectrum_2d (including the r x r
+    anti-aliasing refinement), but for the cross term between two fields
+    rather than the power of one. Unlike a power spectrum this is signed,
+    which is the point: with a = velocity and b = a force, each shell is the
+    rate at which that force does work on the flow at that scale -- positive
+    for injection, negative for extraction.
+
+    Normalised so that summing over all shells recovers the real-space mean:
+
+        sum_k T(k) = mean(a . b)
+
+    (Parseval, given the 1/N^2 in the transforms), so the curves integrate
+    exactly to the scalar budget terms dissipation/activesource/elasticsource.
+
+    No factor 1/2 here, unlike the vector branch of radial_spectrum_2d: the
+    work is u.F, not half of it.
+    """
+    if isinstance(fields_a, np.ndarray):
+        fields_a = [fields_a]
+    if isinstance(fields_b, np.ndarray):
+        fields_b = [fields_b]
+
+    hats_a = [np.fft.fft2(f) / N**2 for f in fields_a]
+    hats_b = [np.fft.fft2(f) / N**2 for f in fields_b]
+    En = sum((np.conj(ha) * hb).real for ha, hb in zip(hats_a, hats_b))
+
+    Kmax = int(np.ceil(np.sqrt(2) * N / 2))
+    T = np.zeros(Kmax + 1)
+
+    wn = np.fft.fftfreq(N) * N
+    WNi, WNj = np.meshgrid(wn, wn, indexing="ij")
+
+    h_r = 1.0 / r
+    offsets = [
+        (-0.5 + a * h_r + h_r / 2, -0.5 + b * h_r + h_r / 2)
+        for a in range(r)
+        for b in range(r)
+    ]
+
+    weight = En / r**2
+    for dx_off, dy_off in offsets:
+        shell = np.round(np.sqrt((WNi + dx_off) ** 2 + (WNj + dy_off) ** 2)).astype(int)
+        shell = np.clip(shell, 0, Kmax)
+        T += np.bincount(shell.ravel(), weights=weight.ravel(), minlength=Kmax + 1)[: Kmax + 1]
+
+    return T, np.arange(Kmax + 1)
+
+
 # ---------------------------------------------------------------------------
 # Wavelet spectra and scale-to-scale transfer functions
 # ---------------------------------------------------------------------------
@@ -510,7 +589,8 @@ def _pin_single_thread():
 
 
 def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_dir,
-                   zeta2=0.0, Cp=1.0, Kp=0.2, xi=0.7, backflow_on=True):
+                   zeta2=0.0, Cp=1.0, Kp=0.2, xi=0.7, backflow_on=True,
+                   fmt='massPy', rho_const=None):
     """Process one frame end-to-end and write everything it computes to its
     own snapshot .npz (raw fields, per-frame Fourier spectra, scalar
     diagnostics, and per-scale wavelet arrays) -- nothing is shipped back
@@ -530,8 +610,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     """
     print(i, flush=True, end=" ")
 
-    ar = mp.archive.loadarchive(path)
-    vx, vy, Qxx, Qxy = load_snapshot(ar, i, lx, ly)
+    vx, vy, Qxx, Qxy, n = load_snapshot(path, fmt, i, lx, ly, rho_const)
 
     w = vorticity(vx, vy, h)
     strain = strain_rate(vx, vy, h)
@@ -566,10 +645,31 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         "elas": (ELx, ELy),
         "total": (VCx + CCx + ACx + ELx, VCy + CCy + ACy + ELy),
     }
+    # Pressure gradient, p = cs2*n (LB ideal-gas EOS). Enters the balance as
+    # -grad p, and together with the advective term forms the transfer flux
+    # J = rho*(u.grad)u + grad p of Carenza et al. 2020 EPL 132 44003 eq (4).
+    # p = cs2*n for the lattice formats. For OpenFOAM `n` is the constant rho
+    # and p is a solved field, so this term is a constant -> zero gradient;
+    # the pressure flux there is not recoverable from the density.
+    CS2 = 1.0 / 3.0
+    dpx, dpy = grad2(CS2 * n, h)
+
+    # Contributions to dE/dt, i.e. with the sign each term carries on the RHS
+    # of rho*du/dt = -grad p - rho*(u.grad)u + div(sigma). Note advection and
+    # pressure flip sign relative to the raw force fields above, which is why
+    # they get their own entry rather than reusing EW_force_conv.
     force_spectra = {}
+    force_spectra["EW_force_advp"], _ = radial_cospectrum_2d(
+        [vx, vy], [-(CCx + dpx), -(CCy + dpy)], lx, r)
     for _name, (_fx, _fy) in force_terms.items():
         force_spectra[f"EF_force_{_name}"], _ = radial_spectrum_2d(
             [_fx - _fx.mean(), _fy - _fy.mean()], lx, r)
+        # Signed companion: the work each force does on the flow, per shell.
+        # A power spectrum cannot distinguish injection from extraction (it is
+        # a modulus squared); this can, and it sums over shells to the scalar
+        # dissipation/activesource/elasticsource above.
+        force_spectra[f"EW_force_{_name}"], _ = radial_cospectrum_2d(
+            [vx, vy], [_fx, _fy], lx, r)
 
     d_vx = wavelet_decompose(vx, S, wname)
     d_vy = wavelet_decompose(vy, S, wname)
@@ -601,6 +701,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         "convectivework": np.mean(convective),
         "activesource": np.mean(activework),
         "elasticsource": np.mean(elasticwork),
+        "pressurework": -np.mean(vx * dpx + vy * dpy),
         **force_spectra,
     }
     for s in range(1, S + 1):
@@ -630,13 +731,31 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         snap[f"TauA_scale{s}"] = TauA
         snap[f"TauE_scale{s}"] = TauE
 
-    np.savez_compressed(os.path.join(out_dir, f"snapshot_{int(i):06d}.npz"), **snap)
+    np.savez_compressed(os.path.join(out_dir, _snap_name(i)), **snap)
     return i
 
 
 def _process_frame_wrapper(argdict):
-    """Pool.map worker entry point: unpack one dict of kwargs into _process_frame."""
-    return _process_frame(**argdict)
+    """Pool.map worker entry point: unpack one dict of kwargs into _process_frame.
+
+    Catches per-frame failures and returns None instead of propagating, so one
+    unreadable frame doesn't abort the whole Pool. This is not hypothetical:
+    zD0.0-zQ0.1.dat diverged at step ~125600 and every frame from 1257 on holds
+    nothing but `nan`/`-nan`, which Python's json rejects outright (it accepts
+    NaN/Infinity, not the lowercase C++ spelling), so massPy raises
+    JSONDecodeError and the previous version took the entire five-archive run
+    down with it.
+
+    run_analysis reports what was skipped, and raises if *every* frame failed
+    -- otherwise a genuine bug in _process_frame would be silently swallowed
+    and look like an empty run.
+    """
+    i = argdict.get("i")
+    try:
+        return _process_frame(**argdict)
+    except Exception as exc:
+        print(f"\n  frame {i} SKIPPED: {type(exc).__name__}: {exc}", flush=True)
+        return None
 
 
 def run_analysis(
@@ -684,49 +803,40 @@ def run_analysis(
     Returns the list of frame indices processed.
     """
     print(path)
-    ar = mp.archive.loadarchive(path)
-    lx, ly = ar.LX, ar.LY
-    params = ar.__dict__
+    info = _open_run(path)
+    fmt = info['fmt']
+    lx, ly = info['lx'], info['ly']
+    P = model_params(info)
+    print(f"  [{fmt}] Lx={lx} Ly={ly} h={P['h']:g} nu={P['nu']:g} ({P['nu_convention']})"
+          f" mu={P['mu']:g} zeta={P['zeta']:g} zeta2={P['zeta2']:g}")
 
-    rho = params['rho']
-    tau = params['tau']
-    # LB sets the viscosity through the relaxation time, it is not a free
-    # parameter: the solver collides as ff += (fe-ff)/tau (nematic.cpp:311,
-    # confirmed by the Guo prefactor (1-1/(2*tau)) at :297), so Chapman-Enskog
-    # on D2Q9 (cs2 = 1/3) gives nu = cs2*(tau - 1/2) and mu = rho*nu.
-    # tau=2, rho=200 -> nu=0.5, mu=100, not the 1 this used to hardcode.
-    # Strictly mu = n*nu with n the local density; rho is the weakly
-    # compressible limit of that, and rms(div u)/rms|grad u| = 0.017 here.
-    nu = (tau - 0.5) / 3.0
-    mu = rho * nu
-    Kp = params['LL']          # elastic constant
-    Gamma = params['Gamma']
-    Cp = params['CC']          # coupling constant
-    Ap = Cp                    # `length` below is the nematic correlation length
-    xi = params['xi']          # flow-alignment parameter
-    backflow_on = bool(params.get('backflow_on', True))
-    zeta = params['zeta']              # dipolar activity
-    zeta2 = params.get('zeta2', 0.0)   # quadrupolar activity
+    rho, nu, mu = P['rho'], P['nu'], P['mu']
+    Kp, Cp, xi = P['Kp'], P['Cp'], P['xi']
+    Gamma, backflow_on = P['Gamma'], P['backflow_on']
+    zeta, zeta2 = P['zeta'], P['zeta2']
+    tau = info['params'].get('tau', info['params'].get('tau_liquid'))
 
-    # Lattice units: h = 1, NOT length/3.
+    # The grid spacing the SOLVER's own derivatives use -- not a free choice.
     #
-    # The solver's derivatives are plain finite differences over lattice
-    # cells (dx = 1, compressiblemass src/lb.hpp:85) and every material
-    # parameter it carries -- LL, CC, xi, zeta, zeta2, and mu via tau -- is
-    # lattice-valued. Dividing derivatives by a physical h while leaving
-    # those parameters alone mixes two unit systems, and because the force
-    # terms carry different numbers of derivatives (1 for the active terms,
-    # 3 for the elastic ones, 2 for viscous) each picks up a different power
-    # of 1/h, so no rescaling of the result can repair it. Measured with
+    # The C++ solver differences over lattice cells (dx = 1, compressiblemass
+    # src/lb.hpp:85) and every material parameter it carries is lattice-valued,
+    # so h = 1 there. Dividing derivatives by some other h while leaving those
+    # parameters alone mixes unit systems, and because the force terms carry
+    # different numbers of derivatives (1 active, 2 viscous, 3 elastic) each
+    # picks up a different power of 1/h, which no rescaling can repair: with
     # h = length/3 = 0.149 the elastic force came out 285x = 1/h^3 too large
-    # and only 0.68 correlated with the solver's own stored FFx array; with
-    # h = 1 it matches at correlation 0.999999 and rms ratio 1.0002.
+    # and only 0.68 correlated with the solver's own stored FFx array.
     #
-    # `length` below is kept purely as a normalisation constant for the
-    # plots (the nematic correlation length sqrt(LL/CC), also in lattice
-    # units), which is all the original MATLAB used it for downstream.
-    length = np.sqrt(Kp / Ap)
-    h = 1.0
+    # The Julia solver divides its stencils by dx explicitly
+    # (nematic-phaseboundary.jl:191) and the OpenFOAM mesh is physical, so for
+    # those h is the archive's own spacing. model_params returns it.
+    h = P['h']
+
+    # `length` is kept purely as a normalisation constant for the plots (the
+    # nematic correlation length sqrt(LL/CC)), which is all the original MATLAB
+    # used it for downstream.
+    Ap = Cp
+    length = np.sqrt(Kp / Ap) if Ap else 1.0
 
     # Leftovers from an earlier run are not harmless: load_combined globs
     # every snapshot_*.npz in out_dir, so a stale file whose frame index
@@ -751,11 +861,22 @@ def run_analysis(
         os.path.join(out_dir, "meta.npz"),
         kappa=kappa, K=K, S=S, length=length, h=h, LX=lx, LY=ly,
         mu=mu, rho=rho, Gamma=Gamma, Kp=Kp,
-        nu=nu, tau=tau, Cp=Cp, xi=xi, zeta=zeta, zeta2=zeta2,
-        backflow_on=backflow_on,
+        nu=nu, tau=tau if tau is not None else np.nan,
+        Cp=Cp, xi=xi, zeta=zeta, zeta2=zeta2,
+        backflow_on=backflow_on, fmt=fmt, dx=h,
+        nu_convention=P['nu_convention'],
     )
 
-    frame_indices = list(range(starti, ar.num_frames, frame_stride))
+    # Frame keys come from the adapter: indices for the massPy formats, step
+    # numbers for jld2, time-directory names for OpenFOAM. `starti` counts
+    # FRAMES, not solver steps, and the archives differ wildly in length
+    # (Large2048 1501, ns2048 181, the jld2 runs ~10), so an out-of-range
+    # starti would silently look like "no data" rather than a bad argument.
+    frames = info['frames']
+    if starti >= len(frames):
+        print(f"  starti={starti} >= {len(frames)} frames; using 0")
+        starti = 0
+    frame_indices = frames[starti::frame_stride]
 
     # With clear=False the directory keeps whatever a previous run wrote, so
     # any frame that already has its snapshot .npz is skipped rather than
@@ -766,7 +887,7 @@ def run_analysis(
     if not clear:
         todo = [
             i for i in frame_indices
-            if not os.path.exists(os.path.join(out_dir, f"snapshot_{int(i):06d}.npz"))
+            if not os.path.exists(os.path.join(out_dir, _snap_name(i)))
         ]
         nskip = len(frame_indices) - len(todo)
         if nskip:
@@ -783,13 +904,27 @@ def run_analysis(
             mu=mu, rho=rho, zeta=zeta, h=h,
             wname=wname, r=r, out_dir=out_dir,
             zeta2=zeta2, Cp=Cp, Kp=Kp, xi=xi, backflow_on=backflow_on,
+            fmt=fmt, rho_const=info['rho_const'],
         )
         for i in frame_indices
     ]
 
     ctx = _multiprocessing.get_context("spawn")
     with ctx.Pool(max_workers, initializer=_pin_single_thread) as pool:
-        done = pool.map(_process_frame_wrapper, argdicts)
+        results = pool.map(_process_frame_wrapper, argdicts)
+
+    done = [i for i in results if i is not None]
+    failed = [a["i"] for a, res in zip(argdicts, results) if res is None]
+    if failed and not done:
+        raise RuntimeError(
+            f"every one of the {len(failed)} frames failed for {path} -- this is a "
+            "bug or an unreadable archive, not a few bad frames; see the "
+            "per-frame messages above")
+    if failed:
+        shown = ", ".join(str(i) for i in failed[:10])
+        more = f" (+{len(failed) - 10} more)" if len(failed) > 10 else ""
+        print(f"\n  {len(failed)}/{len(argdicts)} frames failed and were skipped: "
+              f"{shown}{more}")
 
     print(f"wrote {len(done)} snapshot files to {out_dir}")
     return done
@@ -803,16 +938,48 @@ if __name__ == '__main__':
     print('hello :-)')
     ncpu = max(int(os.environ['SLURM_CPUS_PER_TASK']), 1)
 
-    paths = ['/lustre/astro/chrkold/Bachelor/TestSimulation/Large2048/zD0.0-zQ0.2.dat']
-    outs = ['/lustre/astro/rsx187/isolinescalingdata/energy_transfer/test']
+    #paths = ['/lustre/astro/chrkold/Bachelor/TestSimulation/Large2048/zD0.0-zQ0.2.dat']
+    #outs = ['/lustre/astro/rsx187/isolinescalingdata/energy_transfer/test']
 
-    paths = glob.glob('/lustre/astro/chrkold/Bachelor/TestSimulation/Large2048/*.dat')
-    outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/" + p.split('/')[-1] for p in paths]
-    
+    #paths = glob.glob('/lustre/astro/chrkold/Bachelor/TestSimulation/Large2048/*.dat')
+    #paths = glob.glob('/lustre/astro/chrkold/Bachelor/TestSimulation/Large2048/DipolarData/*.dat')
+    #outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/" + p.split('/')[-1] for p in paths]
+
+
+    #starti = 1
+    #stride = 1
+    #paths = glob.glob('/lustre/astro/kpr279/nematic_simulation/ns2048/*/*_0')
+    #outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/nematic/" + p.split('/')[-1] for p in paths]
+
+    starti = 100
+    stride = 20
+    paths = glob.glob('/lustre/astro/rsx187/LBM_Nematic_SU/nematic/quadrupolar/test_fine/*')
+    outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/quadrupolar_julia_testfine/" + p.split('/')[-1] for p in paths]
+
     print(f'in paths are:')
     [print(p) for p in paths]
 
     print('starting loop over paths')
+    # One bad archive must not take the rest of the sweep with it: zQ0.1
+    # diverged into all-NaN frames and killed a five-archive run outright.
+    # glob() order isn't stable either, so which paths get lost is arbitrary.
+    ok, bad = [], []
     for path, o in zip(paths, outs):
-        run_analysis(path, o, max_workers=ncpu, frame_stride=stride, starti=starti, clear=clear)
-        pet.make_all_plots(o, o)
+        try:
+            run_analysis(path, o, max_workers=ncpu, frame_stride=stride, starti=starti, clear=clear)
+            pet.make_all_plots(o, o)
+            ok.append(path)
+        except Exception:
+            traceback.print_exc()
+            print(f'\n!! FAILED, continuing with the next path: {path}\n', flush=True)
+            bad.append(path)
+
+    print('\n==== summary ====')
+    for p in ok:
+        print(f'  ok     {p}')
+    for p in bad:
+        print(f'  FAILED {p}')
+    if bad:
+        # Exit non-zero so the slurm job is visibly a partial failure rather
+        # than looking clean in the queue history.
+        sys.exit(f'{len(bad)}/{len(paths)} paths failed')

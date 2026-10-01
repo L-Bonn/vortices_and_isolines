@@ -6,15 +6,45 @@ import pickle
 import copy
 from multiprocessing import Pool
 from scipy import ndimage
-import massPy as mp
 import glob
 from pathlib import Path
+#sys.path.append('/groups/astro/rsx187/massPy')
+#import massPy as mp
 sys.path.append('/groups/astro/rsx187/massPynpz')
 import massPynpz as mp
 #import massPy as mp
 #sys.path.append('../matlabdefects/')
+from scipy.stats import binned_statistic
 
 
+def power_spectrum2D(image, logbin=False):
+    
+    npix = image.shape[0]
+    assert image.shape[0] == image.shape[1]
+    fourier_image = np.fft.fft2(image)
+    fourier_amplitudes = np.abs(fourier_image)**2 # same as x*x^+
+    kfreq = np.fft.fftfreq(npix) * npix
+    kfreq2D = np.meshgrid(kfreq, kfreq)
+    
+    
+    knrm = np.sqrt(kfreq2D[0]**2 + kfreq2D[1]**2)
+    knrm = knrm.flatten()
+    fourier_amplitudes = fourier_amplitudes.flatten()
+    
+    if logbin:
+        kbins = np.linspace(np.log(0.5), np.log(npix//2+1), num=int(npix/10))
+        kvals = np.exp(0.5 * (kbins[1:] + kbins[:-1])) # maybe adjust for log plot?
+        kbins = np.exp(kbins)
+    else:
+        kbins = np.arange(0.5, npix//2+1, 1.)
+        kvals = 0.5 * (kbins[1:] + kbins[:-1]) # maybe adjust for log plot?
+
+
+    Abins, _, _ = binned_statistic(knrm, fourier_amplitudes, statistic = "mean", bins = kbins)
+    #Abins, _, _ = binned_statistic(knrm, fourier_amplitudes, statistic = "sum", bins = kbins)
+    #Abins *= np.pi * (kbins[1:]**2 - kbins[:-1]**2)
+    
+    return kvals, Abins
 
 def get_viscous_dissipation(vx, vy, eta):
     dxvx = mp.base_modules.numdiff.derivX(vx)
@@ -114,7 +144,7 @@ def get_polar_dissipation(frame):
 
     return 1/gamma * (hx**2 + hy**2)
 
-def arch_to_D(path, outname):
+def arch_to_D(path, outname, incl_powerspectrum=False):
     #path, outname = nameoutname
     if not os.listdir(path): 
         return
@@ -124,9 +154,13 @@ def arch_to_D(path, outname):
 
     Dvs = []
     Dvmeans = []
+    Dvks = []
+    Dvpower = []
 
     DHs = []
     DHmeans = []
+    DHks = []
+    DHpower = []
 
     if ar.model_name == 'polar':
         tau = ar.tauPol
@@ -165,18 +199,39 @@ def arch_to_D(path, outname):
 
         Dvs.append(Dv)
         Dvmeans.append(np.mean(Dv))
+
+        
+
         DHs.append(DH)
         DHmeans.append(np.mean(DH))
+        if incl_powerspectrum:
+            k, p = power_spectrum2D(Dv)
+            Dvks.append(k)
+            Dvpower.append(p)
+            k, p = power_spectrum2D(DH)
+            DHks.append(k)
+            DHpower.append(p)
 
     dic = copy.deepcopy(ar.__dict__)
     dic['Dv'] = Dvs
     dic['DH'] = DHs
+    if incl_powerspectrum:
+        dic['Dvks'] = Dvks
+        dic['Dvpower'] = Dvpower
+        dic['DHks'] = DHks
+        dic['DHpower'] = DHpower
+
     with open(outname+'.pickle', 'wb') as file:
         pickle.dump(dic, file)
 
     meandic = copy.deepcopy(ar.__dict__)
     meandic['Dvmean'] = Dvmeans
     meandic['DHmean'] = DHmeans
+    if incl_powerspectrum:
+        meandic['Dvks'] = np.mean(np.array(Dvks), axis=0)
+        meandic['Dvpower'] = np.mean(np.array(Dvpower), axis=0)
+        meandic['DHks'] = np.mean(np.array(DHks), axis=0)
+        meandic['DHpower'] = np.mean(np.array(DHpower), axis=0)
     with open(outname+'means.pickle', 'wb') as file:
         pickle.dump(meandic, file)
 
@@ -189,16 +244,18 @@ def wrapper(argdic):
 
 if __name__ == '__main__':
 
+    size=2048
     overwrite = 0
+    incl_powerspectrum = True
 
-    #dirpath = f'/lustre/astro/kpr279/ns{size}*/*/*'
+    dirpath = f'/lustre/astro/kpr279/nematic_simulation/ns{size}*/*/*_0'
     #dirpath = f'/lustre/astro/rsx187/polar/L2048_gam2/*'
-    dirpath = f'/lustre/astro/rsx187/polar/warm_L2048_gam2/*'
+    #dirpath = f'/lustre/astro/rsx187/polar/warm_L2048_gam2/*'
 
     fnames = glob.glob(dirpath)
-    #outpath = f'/lustre/astro/rsx187/isolinescalingdata/dissipationboth/simon_{size}/'
+    outpath = f'/lustre/astro/rsx187/isolinescalingdata/dissipationboth/simon_{size}_new/'
     #outpath = f'/lustre/astro/rsx187/isolinescalingdata/dissipationboth/polar_L2048_gam2/'
-    outpath = f'/lustre/astro/rsx187/isolinescalingdata/dissipationboth/warm_L2048_gam2/'
+    #outpath = f'/lustre/astro/rsx187/isolinescalingdata/dissipationboth/warm_L2048_gam2/'
 
     Path(outpath).mkdir(parents=True, exist_ok=True)
 
@@ -229,7 +286,7 @@ if __name__ == '__main__':
     #fnames = [fnames[0]]
     print(outnames)
 
-    argdics = [{'path':n, 'outname':outname} for n, outname in zip(fnames, outnames)]
+    argdics = [{'path':n, 'outname':outname, 'incl_powerspectrum':incl_powerspectrum} for n, outname in zip(fnames, outnames)]
 
     with Pool(ntasks) as pool:
         pool.map(wrapper, argdics, chunksize=csize)

@@ -30,6 +30,15 @@ Figures (numbered to match the original MATLAB driver):
                   the second invariant Q, so the diagonal is Q = 0. Not in
                   the original. Needs the per-frame `strain2` field, so it is
                   skipped for snapshots written before that field was added.
+  23           -- isotropic power spectrum |F(k)|^2 of every momentum-equation
+                  term on one axes (viscous, convective, active, elastic, and
+                  their sum). Unsigned by construction.
+  24           -- the signed companion: co-spectrum Re<u*(k).F(k)>, i.e. the
+                  work each term does on the flow per shell, positive for
+                  injection and negative for extraction. Sums over shells to
+                  the scalar dissipation/activesource/elasticsource.
+                  23 and 24 are not in the original and are skipped for
+                  snapshots written before those spectra existed.
   30           -- standalone log-normal reconstruction check for the
                   enstrophy spectrum (diagnostic, kept from the original)
 
@@ -121,8 +130,10 @@ def load_combined(out_dir):
     # the pre-existing `test` directory has neither.
     if "elasticsource" in snapshots[0].files:
         combined["elasticsource"] = np.array([snap["elasticsource"] for snap in snapshots])
-    # Time-averaged force spectra (fig 23), one per momentum-equation term.
-    for key in [k for k in snapshots[0].files if k.startswith("EF_force_")]:
+    # Time-averaged force spectra (fig 23) and signed work co-spectra (fig 24),
+    # one per momentum-equation term.
+    for key in [k for k in snapshots[0].files
+                if k.startswith("EF_force_") or k.startswith("EW_force_")]:
         combined[key] = np.mean([snap[key] for snap in snapshots], axis=0)
     for key in ("zeta", "zeta2", "xi", "Cp", "nu", "tau"):
         if key in meta.files:
@@ -698,8 +709,11 @@ def plot_force_spectra(combined, save_dir):
     # square, where the shells are only partly filled and the last few are
     # empty. Those zeros drag a log axis down by tens of decades and squash
     # everything real into the top sliver, so cut at the Nyquist wavenumber.
+    # K = 0 goes too: the mean is subtracted before transforming, so that bin
+    # is ~1e-38 rather than exactly 0, which a log axis happily includes and
+    # which then sets the y-limit 30 decades below anything real.
     kmax = combined["LX"] // 2 if combined.get("LX") else int(len(K) / np.sqrt(2))
-    sel = K <= kmax
+    sel = (K >= 1) & (K <= kmax)
     K = K[sel]
     x = K * length
 
@@ -729,6 +743,226 @@ def plot_force_spectra(combined, save_dir):
                                 xscale="log", yscale="log", labels=labels,
                                 norm=dict(length=length, **activity))}
     _savefig(fig, save_dir, "fig23", figdata["fig23"])
+    return figdata
+
+
+# ---------------------------------------------------------------------------
+# Figure 24: signed spectral work of each force term
+# ---------------------------------------------------------------------------
+
+_BALANCE_TERMS = [
+    ("advp", r"advection + pressure", "0.45", "-"),
+    ("visc", r"viscosity  $S^{visc}_k$", "k", "-"),
+    ("act", r"activity  $S^{act}_k$", "tab:orange", "-"),
+    ("elas", r"elasticity  $S^{el}_k$", "tab:red", "-"),
+]
+
+
+def _term_label(label, y):
+    """Legend text for one balance term: signed shell sum, and the sum of
+    magnitudes beside it.
+
+    The signed sum is what the budget cares about, but it hides the size of a
+    term that changes sign across k -- advection+pressure and elasticity both
+    do, and advection in particular nearly cancels to zero while still moving
+    real energy between shells. Sum|.| is that gross magnitude.
+    """
+    y = np.asarray(y, dtype=float)
+    return rf"{label}   ($\Sigma$={y.sum():+.2e}, $\Sigma|\cdot|$={np.abs(y).sum():.2e})"
+
+
+def _balance_curves(combined):
+    """Per-shell contributions to dE_k/dt, following Carenza et al. 2020
+    EPL 132 44003 eq (4):
+
+        dE_k/dt + T_k = S^visc_k + S^el_k + S^act_k
+
+    with T_k built from their hydrodynamic flux J = rho*(u.grad)u + grad p.
+    Everything is returned in the dE/dt convention -- the sign each term
+    carries on the RHS of the momentum equation -- so the four curves sum to
+    dE_k/dt, which is ~0 in a steady state. That means the advection and
+    pressure terms appear as -<u.J>, i.e. with the opposite sign to the raw
+    force co-spectra of fig 23.
+
+    They evaluate S_k as 2*pi*i*<v*_k (x) k : sigma_k>/L, i.e. contracting the
+    stress in Fourier space; taking the divergence in real space with the
+    solver's own stencil and then transforming (what we do) is the same
+    quantity, and matches the solver's discretisation exactly.
+    """
+    K = combined["K"]
+    kmax = combined["LX"] // 2 if combined.get("LX") else int(len(K) / np.sqrt(2))
+    sel = (K >= 1) & (K <= kmax)
+    curves = {}
+    for key, label, color, style in _BALANCE_TERMS:
+        name = f"EW_force_{key}"
+        if name in combined:
+            curves[key] = combined[name][sel]
+    return K[sel], curves, sel
+
+
+def plot_force_work_spectra(combined, save_dir):
+    """Figure 24: the Fourier-space energy balance over the full dynamic
+    range (symlog y).
+
+    Same data as fig 25, which is the linear-axis version matching the layout
+    of Carenza et al. fig 3; a log-scaled y is needed here because the
+    advection/pressure term is orders of magnitude below the others and
+    invisible on a linear axis.
+    """
+    k, curves, _ = _balance_curves(combined)
+    length = combined["length"]
+
+    fig, ax = plt.subplots()
+    xs, ys, labels = {}, {}, {}
+    peak = 0.0
+    for key, label, color, style in _BALANCE_TERMS:
+        if key not in curves:
+            continue
+        y = curves[key]
+        lab = _term_label(label, y)
+        ax.plot(k, y, style, color=color, lw=1.8, label=lab)
+        xs[key], ys[key], labels[key] = k, y, lab
+        peak = max(peak, float(np.abs(y).max()))
+    total = sum(curves.values())
+    tlab = _term_label("sum, 0 if closed", total)
+    ax.plot(k, total, "--", color="tab:blue", lw=1.6, label=tlab)
+    xs["total"], ys["total"], labels["total"] = k, total, tlab
+
+    ax.axhline(0.0, color="0.7", lw=0.8, zorder=0)
+    ax.set_xscale("log")
+    ax.set_yscale("symlog", linthresh=max(peak, 1e-30) / 1e4)
+    ax.set_xlabel("$k$   (shell index)")
+    ax.set_ylabel(r"contribution to $dE_k/dt$")
+    title = "Fourier-space energy balance (symlog)"
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    if activity:
+        title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
+    ax.set_title(title)
+    ax.legend(fontsize=7)
+
+    figdata = {"fig24": _figdata(title, "k", "dE_k/dt contribution", xs, ys,
+                                xscale="log", yscale="symlog", labels=labels,
+                                scalars={kk: float(np.sum(v)) for kk, v in ys.items()},
+                                norm=dict(length=length, **activity))}
+    _savefig(fig, save_dir, "fig24", figdata["fig24"])
+    return figdata
+
+
+def plot_energy_balance_linear(combined, save_dir):
+    """Figure 25: reproduction of Carenza et al. 2020 EPL 132 44003 fig 3 --
+    the scale-by-scale energy balance on a linear vertical axis.
+
+    Linear y is the point: it shows at a glance whether the terms balance
+    locally in k (their conclusion for active nematics: activity is dissipated
+    at the scale where it is injected, with no cascade), which a log axis
+    obscures. x is log, as in their figure.
+
+    Their fig 3 is drawn for dipolar activity (sigma_act = -zeta*Q); this run
+    is purely quadrupolar (zeta = 0, zeta2 > 0), so the activity curve is the
+    quadrupolar force -- the closest analogue, not the same term.
+    """
+    k, curves, _ = _balance_curves(combined)
+    length = combined["length"]
+
+    fig, ax = plt.subplots()
+    xs, ys, labels = {}, {}, {}
+    for key, label, color, style in _BALANCE_TERMS:
+        if key not in curves:
+            continue
+        y = curves[key]
+        lab = _term_label(label, y)
+        ax.plot(k, y, style, color=color, lw=1.8, label=lab)
+        xs[key], ys[key], labels[key] = k, y, lab
+    total = sum(curves.values())
+    # Sum over shells of the sum over terms: 0 means the budget closes. It is
+    # NOT labelled dE_k/dt -- the kinetic energy is measurably steady, so the
+    # true dE_k/dt is ~0 and any departure here is unaccounted-for energy.
+    tlab = _term_label("sum, 0 if closed", total)
+    ax.plot(k, total, "--", color="tab:blue", lw=1.4, label=tlab)
+    xs["total"], ys["total"], labels["total"] = k, total, tlab
+
+    ax.axhline(0.0, color="0.7", lw=0.8, zorder=0)
+    ax.set_xscale("log")
+    # Trim the dead tail: past the last shell carrying ~0.1% of the peak the
+    # curves are flat zero, and on a linear y-axis that is just empty width.
+    stack = np.abs(np.array([v for v in curves.values()]))
+    signif = np.where(stack.max(axis=0) > 1e-3 * stack.max())[0]
+    if len(signif):
+        ax.set_xlim(k[0], k[min(len(k) - 1, signif[-1] + 2)])
+    ax.set_xlabel("$k$   (shell index)")
+    ax.set_ylabel("Power")
+    title = "energy balance in Fourier space"
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    if activity:
+        title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
+    ax.set_title(title)
+    ax.legend(fontsize=7)
+
+    figdata = {"fig25": _figdata(title, "k", "Power", xs, ys,
+                                xscale="log", yscale="linear", labels=labels,
+                                scalars={kk: float(np.sum(v)) for kk, v in ys.items()},
+                                norm=dict(length=length, **activity))}
+    _savefig(fig, save_dir, "fig25", figdata["fig25"])
+    return figdata
+
+
+# ---------------------------------------------------------------------------
+# Figure 26: cumulative spectral energy flux -- the cascade diagnostic
+# ---------------------------------------------------------------------------
+
+def plot_spectral_flux(combined, save_dir):
+    """Figure 26: cumulative energy flux through wavenumber k,
+
+        Pi_X(k) = - sum_{k' <= k} S_X(k')
+
+    for each term X. This is the standard cascade diagnostic: a **plateau** in
+    Pi over a range of k means a constant energy flux across that range, i.e. a
+    cascade. Pi > 0 is a direct (large -> small) flux, Pi < 0 an inverse one.
+    A term that merely injects or removes energy locally in k gives a
+    monotonically ramping Pi with no plateau, not a cascade.
+
+    Only advection+pressure and elasticity can transfer energy between scales;
+    activity and viscosity are a source and a sink. They are all drawn anyway,
+    because a source/sink whose Pi ramps over the same range as another term's
+    plateau is exactly how you tell local balance from a cascade.
+
+    Carenza et al. 2020 (EPL 132 44003) find no hydrodynamic cascade in active
+    nematics -- advection is negligible -- but report a small inverse transfer
+    from the elastic term, which is the curve to watch here.
+    """
+    k, curves, _ = _balance_curves(combined)
+    length = combined["length"]
+
+    fig, ax = plt.subplots()
+    xs, ys, labels = {}, {}, {}
+    for key, label, color, style in _BALANCE_TERMS:
+        if key not in curves:
+            continue
+        flux = -np.cumsum(curves[key])
+        lab = f"{label}"
+        ax.plot(k, flux, style, color=color, lw=1.8, label=lab)
+        xs[key], ys[key], labels[key] = k, flux, lab
+    tot_flux = -np.cumsum(sum(curves.values()))
+    ax.plot(k, tot_flux, "--", color="tab:blue", lw=1.4,
+            label=f"sum, 0 if closed  (end = {tot_flux[-1]:+.3e})")
+    xs["total"], ys["total"], labels["total"] = k, tot_flux, "sum, 0 if closed"
+
+    ax.axhline(0.0, color="0.7", lw=0.8, zorder=0)
+    ax.set_xscale("log")
+    ax.set_xlabel("$k$   (shell index)")
+    ax.set_ylabel(r"$\Pi(k) = -\sum_{k'\leq k} S(k')$")
+    title = "cumulative spectral flux (plateau = cascade)"
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    if activity:
+        title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
+    ax.set_title(title)
+    ax.legend(fontsize=7)
+
+    figdata = {"fig26": _figdata(title, "k", "Pi(k)", xs, ys,
+                                xscale="log", yscale="linear", labels=labels,
+                                scalars={kk: float(v[-1]) for kk, v in ys.items()},
+                                norm=dict(length=length, **activity))}
+    _savefig(fig, save_dir, "fig26", figdata["fig26"])
     return figdata
 
 
@@ -770,8 +1004,16 @@ def plot_strain_rotation_histogram(combined, save_dir, nbins=200, qhi=99.5):
     # pair of temporaries at LX=2048 for an identical result.
     # One shared range for both axes, so Q = 0 is a true 45-degree diagonal and
     # equal distances from it mean equally strain- or rotation-dominated.
-    x0 = Sstack[0].ravel() / (2 * s2_mean)
-    y0 = Wstack[0].ravel() ** 2 / (4 * s2_mean)
+    #
+    # The percentile is taken over a subsample of EVERY frame, not over the
+    # first frame alone: on the near-quiescent zQ0.01 run the first frame is
+    # wholly unrepresentative of the rest and a first-frame range put 79% of
+    # the samples outside the box. Striding rather than pooling in full keeps
+    # this to a few million values instead of ~500M at LX=2048, which is far
+    # more than a 99.5th percentile needs.
+    stride = max(1, Sstack[0].size // 20000)
+    x0 = np.concatenate([S.ravel()[::stride] for S in Sstack]) / (2 * s2_mean)
+    y0 = np.concatenate([W.ravel()[::stride] ** 2 for W in Wstack]) / (4 * s2_mean)
     hi = float(max(np.percentile(x0, qhi), np.percentile(y0, qhi)))
     edges = np.linspace(0, hi, nbins + 1)
 
@@ -878,8 +1120,11 @@ def make_all_plots(out_dir, save_dir=None):
     figdata.update(plot_fullscale_pdfs(combined, save_dir))
     if "EF_force_visc" in combined:
         figdata.update(plot_force_spectra(combined, save_dir))
+        figdata.update(plot_force_work_spectra(combined, save_dir))
+        figdata.update(plot_energy_balance_linear(combined, save_dir))
+        figdata.update(plot_spectral_flux(combined, save_dir))
     else:
-        print("fig23 skipped: no EF_force_* in snapshots -- re-run the analysis "
+        print("figs 23/24 skipped: no EF_force_* in snapshots -- re-run the analysis "
               "with clear=True to write them")
     if "Sstack" in combined:
         figdata.update(plot_strain_rotation_histogram(combined, save_dir))
