@@ -1,11 +1,11 @@
 #!/bin/bash
 #SBATCH --job-name=ANAL
-#SBATCH --partition=astro3_short
+#SBATCH --partition=astro2_short
 #SBATCH --nodes=1
-#SBATCH --mem=250G
+#SBATCH --mem=140G
 #SBATCH --account=astro
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=12
 export SRUN_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK
 
 

@@ -9,4 +9,4 @@
 export SRUN_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK
 
 
-/groups/astro/rsx187/anaconda3/bin/python calculate_dissipation.py
+srun /groups/astro/rsx187/miniconda3/bin/python calculate_dissipation.py
