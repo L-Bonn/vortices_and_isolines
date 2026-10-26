@@ -5,7 +5,7 @@
 #SBATCH --mem=140G
 #SBATCH --account=astro
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=12
+#SBATCH --cpus-per-task=16
 export SRUN_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK
 
 

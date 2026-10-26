@@ -74,8 +74,9 @@ def writevortpath(path, folder, overwrite=False, scalarjson=False):
             np.save(f'{destpath}/vorticity/frame{i}.npy', vortbin)
 
         if scalarjson:
-            with open(f'{destpath}/vorticity/frame{i}.json', 'w') as f:
-                json.dump(vort.tolist(), f)
+            #with open(f'{destpath}/vorticity/frame{i}.json', 'w') as f:
+            #    json.dump(vort.tolist(), f)
+            np.save(f'{destpath}/vorticity/frame{i}.npy', vort)
 
         if velocitynpy:
             np.save(f'{veldestpath}/velocity/vx_frame{i}.npy', vx)
@@ -83,7 +84,7 @@ def writevortpath(path, folder, overwrite=False, scalarjson=False):
 
 overwrite = False
 binaryvort = True
-scalarjson = False
+scalarjson = True
 velocitynpy = False
 print(f"overwrite: {overwrite}, scalarjson: {scalarjson}", flush=True)
 
@@ -109,6 +110,7 @@ print(f"overwrite: {overwrite}, scalarjson: {scalarjson}", flush=True)
 folder = "polar/warm_L2048_gam2"
 folder = "Self_Propulsion_Bacteria"
 folder = "frictionscanlong"
+folder = "nematicfalsepscan"
 
 datapath = f'/lustre/astro/rsx187/mmout/{folder}/*'
 #datapath = f'/lustre/astro/rsx187/{folder}/*'

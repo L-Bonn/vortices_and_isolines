@@ -98,7 +98,7 @@ DEFAULT_STRIDE = 1
 DEFAULT_GLOB   = '/lustre/astro/rsx187/activenematic/openfoam/box_quad/box_*'
 DEFAULT_OUT    = '/lustre/astro/rsx187/isolinescalingdata/energy_transfer/run_stats_quadrupolar_openfoam.pickle'
 DEFAULT_STARTI = 1
-DEFAULT_STRIDE = 20
+DEFAULT_STRIDE = 5
 
 
 # Quantities are stored under these names; KE comes in two flavours because

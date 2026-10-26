@@ -691,7 +691,7 @@ if __name__ == '__main__':
 
     ##OPTIONS
     multi = True # use multiprocessing?
-    multi = 'per'
+    multi = 'per' # do frame by frame
     clean = False # clean out directories (fresh calculation)
     overwrite = False # overwrite existing files?
     
@@ -731,14 +731,15 @@ if __name__ == '__main__':
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/warm_L2048_gam2/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/juliapolar/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/Self_Propulsion_Bacteria/*")
-    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin/*")
+    names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfgiomi/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin_grf/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin_grf_synthetic/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/ph_guangyin_synthetic/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/frictionscan/*")
-   # names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/frictionscanlong/*")
-    names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/initial/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/frictionscanlong/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/initial/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/cellular_forcing/*")
 
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/wensink2012/3d_data_piv/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/data-nematic')
@@ -750,12 +751,17 @@ if __name__ == '__main__':
     #names = glob.glob('/lustre/astro/kpr279/HyperUniformityStudy/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/simon_K_scan/*')
     #names = ["/lustre/astro/rsx187/isolinescalingdata/vorticitydata/critical_percolation/"]
+    #names = ["/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/whitecut05/"]
+    #names = ["/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/gaussian_forcing/"]
+
     # checks and cleaning
     assert len(names)>0, f'0 names: {names}'
     names = [name for name in names if 'README' not in name]
     names = [name for name in names if '.ipynb' not in name]
     names = [name for name in names if 'perimvsgyrout' not in name]
     names = [name for name in names if '.csv' not in name]
+    #names = [name for name in names if not any(c in name for c in ('counter0', 'counter1', 'counter2'))]
+    names = [name for name in names if 'counter7' in name]
     #names = [name for name in names if 'smooth' in name]
     #names = [name for name in names if 'LX1024' in name]
     #names = [name for name in names if 'PIVlab_16_v' in name]

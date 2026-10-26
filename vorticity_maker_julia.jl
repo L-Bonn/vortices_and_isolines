@@ -82,7 +82,7 @@ destpathfull = "/lustre/astro/rsx187/isolinescalingdata/fullvorticitydata/polar/
 
 folders = readdir(basepath)
 
-overwrite = true
+overwrite = false
 full = true
 
 # Build a flat list of per-frame tasks across all folders (done on the main

@@ -933,7 +933,7 @@ if __name__ == '__main__':
 
     starti = 300
     stride = 10
-    clear = True
+    clear = False
 
     print('hello :-)')
     ncpu = max(int(os.environ['SLURM_CPUS_PER_TASK']), 1)
@@ -951,10 +951,16 @@ if __name__ == '__main__':
     #paths = glob.glob('/lustre/astro/kpr279/nematic_simulation/ns2048/*/*_0')
     #outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/nematic/" + p.split('/')[-1] for p in paths]
 
-    starti = 100
-    stride = 20
-    paths = glob.glob('/lustre/astro/rsx187/LBM_Nematic_SU/nematic/quadrupolar/test_fine/*')
-    outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/quadrupolar_julia_testfine/" + p.split('/')[-1] for p in paths]
+    #starti = 100
+    #stride = 20
+    #paths = glob.glob('/lustre/astro/rsx187/LBM_Nematic_SU/nematic/quadrupolar/test_fine/*')
+    #outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/quadrupolar_julia_testfine/" + p.split('/')[-1] for p in paths]
+
+    starti = 4
+    stride = 2
+    paths = glob.glob('/lustre/astro/rsx187/activenematic/openfoam/box_quad/box_*')
+    outs = ["/lustre/astro/rsx187/isolinescalingdata/energy_transfer/quadrupolar_openfoam/" + p.split('/')[-1] for p in paths]
+
 
     print(f'in paths are:')
     [print(p) for p in paths]

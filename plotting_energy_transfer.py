@@ -680,6 +680,68 @@ _FORCE_LABELS = [
 ]
 
 
+def plot_kinetic_energy_spectrum(combined, save_dir, slopes=((-1, 'k^{-1}'), (-3, 'k^{-3}'))):
+    """Figure 26: the kinetic energy spectrum E(k), plain Fourier version.
+
+    This is the isotropic shell-averaged |u(k)|^2/2 that radial_spectrum_2d
+    already computes per frame (`EFk`), time-averaged over the frames by
+    load_combined. It is the same curve that figs 10-12 overlay in green on
+    the wavelet contours, plotted on its own and unnormalised.
+
+    By Parseval sum_k E(k) = <|u|^2>/2 = `kinenergy`, up to the mean flow,
+    which is removed before transforming -- that identity is checked below and
+    printed, so a broken normalisation shows up immediately rather than as a
+    plausible-looking curve.
+
+    The faint guides are references, not fits: k^-1 is what Alert et al. 2020
+    report for defect-free active nematics, k^-3 is the 2D enstrophy-cascade
+    slope. Carenza et al. 2020 find NO power law in the full
+    nemato-hydrodynamic model, so do not expect these to be followed.
+    """
+    K = combined["K"]
+    E = combined["EFk_mean"]
+    kmax = combined["LX"] // 2 if combined.get("LX") else int(len(K) / np.sqrt(2))
+    sel = (K >= 1) & (K <= kmax)
+    k, Ek = K[sel], E[sel]
+
+    # Parseval check: the shell sum must return the kinetic energy per unit
+    # mass. EFk is built from the mean-subtracted velocity, so the mean flow is
+    # the only thing allowed to be missing.
+    total = float(E.sum())
+    ke = float(np.mean(combined["kinenergy"]))
+    print(f"fig27: sum_k E(k) = {total:.6e} vs <kinenergy> = {ke:.6e} "
+          f"(ratio {total / ke:.4f}; the gap is the mean flow)")
+
+    fig, ax = plt.subplots()
+    ax.loglog(k, Ek, "-", color="tab:blue", lw=2, label="$E(k)$")
+
+    # anchor each guide to the spectrum near its peak so it sits on the data
+    ipk = int(np.argmax(Ek))
+    for power, lab in slopes:
+        ref = Ek[ipk] * (k / k[ipk]) ** power
+        ax.loglog(k, ref, ":", color="0.55", lw=1.2)
+        ax.annotate(f"${lab}$", xy=(k[-1], ref[-1]), color="0.4", fontsize=8,
+                    xytext=(-26, 4), textcoords="offset points")
+    ax.set_ylim(max(Ek.min(), Ek.max() * 1e-8), Ek.max() * 3)
+
+    ax.set_xlabel("$k$   (shell index)")
+    ax.set_ylabel("$E(k)$")
+    title = "kinetic energy spectrum"
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    if activity:
+        title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
+    ax.set_title(title)
+    ax.legend(fontsize=8)
+
+    figdata = {"fig27": _figdata(
+        title, "k", "E(k)", k, Ek, xscale="log", yscale="log",
+        labels={"E": "kinetic energy spectrum"},
+        scalars=dict(sum_Ek=total, kinenergy=ke, ratio=total / ke),
+        norm=dict(length=combined["length"], **activity))}
+    _savefig(fig, save_dir, "fig27", figdata["fig27"])
+    return figdata
+
+
 def plot_force_spectra(combined, save_dir):
     """Figure 23: isotropic power spectrum of every term in the momentum
     equation, on one set of axes.
@@ -1118,6 +1180,9 @@ def make_all_plots(out_dir, save_dir=None):
     figdata.update(plot_spectral_pdf_contours(combined, save_dir))
     figdata.update(plot_transfer_pdf_contours(combined, save_dir))
     figdata.update(plot_fullscale_pdfs(combined, save_dir))
+    # EFk has been written by every version of the analysis, so unlike the
+    # force spectra this needs no availability guard.
+    figdata.update(plot_kinetic_energy_spectrum(combined, save_dir))
     if "EF_force_visc" in combined:
         figdata.update(plot_force_spectra(combined, save_dir))
         figdata.update(plot_force_work_spectra(combined, save_dir))
