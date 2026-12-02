@@ -700,6 +700,7 @@ if __name__ == '__main__':
     do_inverse_schwarz_christoffel = True
     rescale = 100 # how to rescale trace after inverse schwarz christoffel
     scrange = range(2,100,10)
+    t_max = 1000 #5000 # normally 1000 but i want more rn
 
     #type_anal - will look into folders with this name (so you could just as well look at pressure or anything)
     type_anal = 'vorticity'
@@ -740,6 +741,7 @@ if __name__ == '__main__':
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/frictionscanlong/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/initial/*")
     #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/cellular_forcing/*")
+    #names = glob.glob("/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nematicfalsepscan/*")
 
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/wensink2012/3d_data_piv/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/data-nematic')
@@ -748,7 +750,6 @@ if __name__ == '__main__':
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/Stress_Density_PIV_Tracking/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/guangyin/Oxygen_induced_turbulence_transision/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/guangyin/Antibiotic_Induced_Turbulence_Transition/*')
-    #names = glob.glob('/lustre/astro/kpr279/HyperUniformityStudy/*')
     #names = glob.glob('/lustre/astro/rsx187/isolinescalingdata/vorticitydata/simon_K_scan/*')
     #names = ["/lustre/astro/rsx187/isolinescalingdata/vorticitydata/critical_percolation/"]
     #names = ["/lustre/astro/rsx187/isolinescalingdata/vorticitydata/nadiaturbulence/whitecut05/"]
@@ -761,7 +762,7 @@ if __name__ == '__main__':
     names = [name for name in names if 'perimvsgyrout' not in name]
     names = [name for name in names if '.csv' not in name]
     #names = [name for name in names if not any(c in name for c in ('counter0', 'counter1', 'counter2'))]
-    names = [name for name in names if 'counter7' in name]
+    #names = [name for name in names if 'counter7' in name]
     #names = [name for name in names if 'smooth' in name]
     #names = [name for name in names if 'LX1024' in name]
     #names = [name for name in names if 'PIVlab_16_v' in name]
@@ -897,7 +898,7 @@ if __name__ == '__main__':
                 lx = ly = max(lx, ly)
                 X_ALL_loops,Y_ALL_loops = inverse_sc_all(X_ALL_loops,Y_ALL_loops, lx, ly, cut=False, rescale=rescale)
                 loops_to_save_half_plane = X_ALL_loops,Y_ALL_loops
-            t_max=1000
+            #t_max=1000
             T_sample, W_T_sample= noise_plot(loops_to_save_half_plane,t_max)
 
             np.save(str(folder)+"/noise.npy",np.array([T_sample,W_T_sample]))
@@ -1055,7 +1056,7 @@ if __name__ == '__main__':
                 lx = ly = max(lx, ly)
                 X_ALL_loops,Y_ALL_loops = inverse_sc_all_multi(X_ALL_loops,Y_ALL_loops, lx, ly, cut=False, rescale=rescale, ncpus=ncpu)
                 loops_to_save_half_plane = X_ALL_loops,Y_ALL_loops
-            t_max=1000
+            #t_max=1000
             T_sample, W_T_sample= noise_plot_multi(loops_to_save_half_plane,t_max,ncpu=ncpu)
 
             np.save(str(folder)+"/noise.npy",np.array([T_sample,W_T_sample]))
@@ -1240,7 +1241,7 @@ if __name__ == '__main__':
                 lx = ly = max(lx, ly)
                 X_ALL_loops,Y_ALL_loops = inverse_sc_all(X_ALL_loops, Y_ALL_loops, lx, ly, cut=False, rescale=rescale)
                 loops_to_save_half_plane = X_ALL_loops,Y_ALL_loops
-            t_max=1000
+            #t_max=1000
             T_sample, W_T_sample= noise_plot(loops_to_save_half_plane,t_max)
 
             np.save(str(folder)+"/noise.npy",np.array([T_sample,W_T_sample]))

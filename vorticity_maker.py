@@ -19,7 +19,7 @@ from multiprocessing import Pool
 def wrapper(argdic):
     return writevortpath(**argdic)
 
-def writevortpath(path, folder, overwrite=False, scalarjson=False):
+def writevortpath(path, folder, overwrite=False, scalarjson=False, binaryvort=False, velocitynpy=False):
     print(path, path.split('/')[-1])
     name = path.split('/')[-1]
     print('starting:', name, flush=True)
@@ -27,66 +27,77 @@ def writevortpath(path, folder, overwrite=False, scalarjson=False):
     path = path+'/'
     try:
         ar = mp.archive.loadarchive(path)
-    except e:
+    except Exception as e:
         print(e)
         return
-    full = ''
+
+    root = "/lustre/astro/rsx187/isolinescalingdata"
+    # one destination per enabled output type
+    dests = {}
+    if binaryvort:
+        dests['binary'] = f"{root}/vorticitydata/{folder}/{name}"
     if scalarjson:
-        full = 'full'
-    destpath = f"/lustre/astro/rsx187/isolinescalingdata/{full}vorticitydata/{folder}/{name}"
-    Path(destpath+"/vorticity").mkdir(parents=True, exist_ok=True)
-    copyfile(path+"parameters.json", destpath+"/parameters.json")
-
+        dests['full'] = f"{root}/fullvorticitydata/{folder}/{name}"
     if velocitynpy:
-        veldestpath = f"/lustre/astro/rsx187/isolinescalingdata/velocitydata/{folder}/{name}"
-        Path(veldestpath+"/velocity").mkdir(parents=True, exist_ok=True)
-        copyfile(path+"parameters.json", veldestpath+"/parameters.json")
+        dests['velocity'] = f"{root}/velocitydata/{folder}/{name}"
+    if not dests:
+        print('no outputs enabled, nothing to do', flush=True)
+        return
 
+    for kind, d in dests.items():
+        sub = 'velocity' if kind == 'velocity' else 'vorticity'
+        Path(f"{d}/{sub}").mkdir(parents=True, exist_ok=True)
+        copyfile(path+"parameters.json", d+"/parameters.json")
+
+    def outfiles(kind, i):
+        d = dests[kind]
+        if kind == 'velocity':
+            return [f'{d}/velocity/vx_frame{i}.npy', f'{d}/velocity/vy_frame{i}.npy']
+        return [f'{d}/vorticity/frame{i}.npy']
 
     nfiles = len(os.listdir(path))
     print(nfiles, flush=True)
-
 
     nframe = ar.num_frames
     frameis = np.arange(nframe)#[::10]
 
     for i in frameis:
         print(i, 'of', frameis[-1], name)
-        if not overwrite:
-            if os.path.isfile(f'{destpath}/vorticity/frame{i}.npy'):
-                continue
+        # which enabled outputs still need writing for this frame
+        todo = [k for k in dests
+                if overwrite or not all(os.path.isfile(f) for f in outfiles(k, i))]
+        if not todo:
+            continue
         try:
             frame = ar._read_frame(i)
-        except FileNotFoundError:
-            continue
-        except json.decoder.JSONDecodeError:
+        except (FileNotFoundError, json.decoder.JSONDecodeError) as e:
+            print(f'missing frame {i} in {name}: {type(e).__name__}', flush=True)
             continue
         LX, LY = frame.LX, frame.LY
         try:
             vort = mp.base_modules.flow.vorticity(frame.ff, LX, LY)
-            if velocitynpy:
+            if 'velocity' in todo:
                 vx, vy = mp.base_modules.flow.velocity(frame.ff, LX, LY)
         except AttributeError:
             vx, vy = frame.ux.reshape(LX, LY), frame.uy.reshape(LX, LY)
             vort = mp.base_modules.numdiff.curl2D(vx, vy)
-        if binaryvort:
-            vortbin = vort>0
-            np.save(f'{destpath}/vorticity/frame{i}.npy', vortbin)
 
-        if scalarjson:
-            #with open(f'{destpath}/vorticity/frame{i}.json', 'w') as f:
-            #    json.dump(vort.tolist(), f)
-            np.save(f'{destpath}/vorticity/frame{i}.npy', vort)
+        if 'binary' in todo:
+            np.save(outfiles('binary', i)[0], vort > 0)
 
-        if velocitynpy:
-            np.save(f'{veldestpath}/velocity/vx_frame{i}.npy', vx)
-            np.save(f'{veldestpath}/velocity/vy_frame{i}.npy', vy)
+        if 'full' in todo:
+            np.save(outfiles('full', i)[0], vort)
+
+        if 'velocity' in todo:
+            fx, fy = outfiles('velocity', i)
+            np.save(fx, vx)
+            np.save(fy, vy)
 
 overwrite = False
 binaryvort = True
-scalarjson = True
+scalarjson = False
 velocitynpy = False
-print(f"overwrite: {overwrite}, scalarjson: {scalarjson}", flush=True)
+print(f"overwrite: {overwrite}, binaryvort: {binaryvort}, scalarjson: {scalarjson}, velocitynpy: {velocitynpy}", flush=True)
 
 #folder = "simon_xi_scan"
 #folder = "simon_CC_scan"
@@ -131,7 +142,8 @@ ntasks = min(len(paths), np.floor(int(os.environ['SLURM_CPUS_PER_TASK'])).astype
 print(f'ncpus = {ntasks}')
 #ntasks = 5
 
-argdics = [{'path': path, 'folder': folder, 'overwrite':overwrite, 'scalarjson':scalarjson} for path in paths]
+argdics = [{'path': path, 'folder': folder, 'overwrite':overwrite, 'scalarjson':scalarjson,
+            'binaryvort':binaryvort, 'velocitynpy':velocitynpy} for path in paths]
 
 ##print(argdics)
 #sys.exit()

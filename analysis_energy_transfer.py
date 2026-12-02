@@ -23,6 +23,14 @@ the momentum equation, all reproduced below:
   active, quadrupolar  as a body force, f = +zeta2*(Q.d)          (:276-280)
   elastic/backflow     the rest of div(sigma): Landau, flow-alignment,
                        Ericksen and antisymmetric terms           (:133-148)
+plus a fifth, substrate friction f = -friction*u (:279-280), which is zero in
+the frictionless runs but has to be in the budget whenever friction > 0.
+
+The quadrupolar and friction coefficients used for the forces are the ones the
+solver actually DELIVERS, which is not always the nominal one: a force placed
+only in the LB collision source (not in the half-force velocity shift) acts at
+(1 - 1/(2 tau)) strength -- 0.75 at tau = 2. The plain `nematic` model does
+this for both zeta2 and friction; see archive_readers._LB_FORCE_SITES.
 
 In lattice units all four are comparable in rms (zQ0.2, frame 300:
 convective 4.0e-2, active 5.3e-2, viscous 2.7e-2, elastic 2.3e-2), so
@@ -372,6 +380,19 @@ def elastic_backflow_force(Qxx: np.ndarray, Qxy: np.ndarray, Cp: float, Kp: floa
     return dx_Sxx + dy_Sxy, dx_Syx + dy_Syy
 
 
+def friction_force(vx: np.ndarray, vy: np.ndarray, friction: float):
+    """Substrate friction FR_i = -friction * u_i, a force density.
+
+    nematic.cpp:279-280 subtracts friction*vx from the body force, and
+    NematicFoam.C:108 applies the same drag implicitly. `friction` here must be
+    the EFFECTIVE coefficient -- for some LB models the solver delivers only a
+    fraction of the nominal one (archive_readers._LB_FORCE_SITES).
+
+    Zero for friction = 0, so it costs nothing in the frictionless runs.
+    """
+    return -friction * vx, -friction * vy
+
+
 def order_magnitude(Qxx: np.ndarray, Qxy: np.ndarray) -> np.ndarray:
     """Scalar order-parameter proxy |Q| = sqrt(Qxx^2 + Qxy^2) for spectra/PDFs."""
     return np.sqrt(Qxx**2 + Qxy**2)
@@ -590,7 +611,7 @@ def _pin_single_thread():
 
 def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_dir,
                    zeta2=0.0, Cp=1.0, Kp=0.2, xi=0.7, backflow_on=True,
-                   fmt='massPy', rho_const=None):
+                   fmt='massPy', rho_const=None, friction=0.0):
     """Process one frame end-to-end and write everything it computes to its
     own snapshot .npz (raw fields, per-frame Fourier spectra, scalar
     diagnostics, and per-scale wavelet arrays) -- nothing is shipped back
@@ -619,6 +640,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     CCx, CCy = convective_force(vx, vy, rho, h)
     ACx, ACy = active_force(Qxx, Qxy, zeta, h, zeta2=zeta2)
     ELx, ELy = elastic_backflow_force(Qxx, Qxy, Cp, Kp, xi, h, backflow_on)
+    FRx, FRy = friction_force(vx, vy, friction)
     Qmag = order_magnitude(Qxx, Qxy)
 
     viscouswork = vx * VCx + vy * VCy
@@ -626,6 +648,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     activework = vx * ACx + vy * ACy
     convective = vx * CCx + vy * CCy
     elasticwork = vx * ELx + vy * ELy
+    frictionwork = vx * FRx + vy * FRy
 
     EFk, _ = radial_spectrum_2d([vx - vx.mean(), vy - vy.mean()], lx, r)
     EFw, _ = radial_spectrum_2d(w - w.mean(), lx, r)
@@ -635,15 +658,17 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
     # each one lives can be compared directly on one plot (fig 23). The mean
     # is removed as for the other spectra above -- for a stress divergence on
     # a periodic domain it is zero to round-off anyway. `total` is the sum of
-    # the four channels, which shows how much they cancel; it is not itself a
+    # the channels, which shows how much they cancel; it is not itself a
     # solver quantity (the solver's own force excludes the viscous term,
-    # which is implicit in the LB collision).
+    # which is implicit in the LB collision). `fric` is identically zero for
+    # friction = 0; the plots drop it then.
     force_terms = {
         "visc": (VCx, VCy),
         "conv": (CCx, CCy),
         "act": (ACx, ACy),
         "elas": (ELx, ELy),
-        "total": (VCx + CCx + ACx + ELx, VCy + CCy + ACy + ELy),
+        "fric": (FRx, FRy),
+        "total": (VCx + CCx + ACx + ELx + FRx, VCy + CCy + ACy + ELy + FRy),
     }
     # Pressure gradient, p = cs2*n (LB ideal-gas EOS). Enters the balance as
     # -grad p, and together with the advective term forms the transfer flux
@@ -701,6 +726,8 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         "convectivework": np.mean(convective),
         "activesource": np.mean(activework),
         "elasticsource": np.mean(elasticwork),
+        # positive, like `dissipation`: the rate friction removes energy
+        "frictiondissipation": -np.mean(frictionwork),
         "pressurework": -np.mean(vx * dpx + vy * dpy),
         **force_spectra,
     }
@@ -719,6 +746,9 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         Tau = wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_CCx[s], d_CCy[s]], kap_s, s)
         TauA = wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_ACx[s], d_ACy[s]], kap_s, s)
         TauE = wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_ELx[s], d_ELy[s]], kap_s, s)
+        # FR = -friction*u and the DWT is linear, so FR's details are
+        # -friction times u's -- no extra decompositions needed.
+        TauF = -friction * wavelet_transfer_flux([d_vx[s], d_vy[s]], [d_vx[s], d_vy[s]], kap_s, s)
 
         snap[f"E_u_scale{s}"] = Eu
         snap[f"E_w_scale{s}"] = Ew
@@ -730,6 +760,7 @@ def _process_frame(i, path, lx, ly, S, kappa, mu, rho, zeta, h, wname, r, out_di
         snap[f"Tau_scale{s}"] = Tau
         snap[f"TauA_scale{s}"] = TauA
         snap[f"TauE_scale{s}"] = TauE
+        snap[f"TauF_scale{s}"] = TauF
 
     np.savez_compressed(os.path.join(out_dir, _snap_name(i)), **snap)
     return i
@@ -808,12 +839,24 @@ def run_analysis(
     lx, ly = info['lx'], info['ly']
     P = model_params(info)
     print(f"  [{fmt}] Lx={lx} Ly={ly} h={P['h']:g} nu={P['nu']:g} ({P['nu_convention']})"
-          f" mu={P['mu']:g} zeta={P['zeta']:g} zeta2={P['zeta2']:g}")
+          f" mu={P['mu']:g} zeta={P['zeta']:g} zeta2={P['zeta2']:g} friction={P['friction']:g}")
 
     rho, nu, mu = P['rho'], P['nu'], P['mu']
     Kp, Cp, xi = P['Kp'], P['Cp'], P['xi']
     Gamma, backflow_on = P['Gamma'], P['backflow_on']
     zeta, zeta2 = P['zeta'], P['zeta2']
+    # The forces are built with the coefficients the solver actually delivers,
+    # which for some LB models is a fraction of the nominal one (e.g. the plain
+    # `nematic` model puts zeta2 and friction only in the collision source, so
+    # they act at (1 - 1/(2 tau)) strength). zeta2/friction stay nominal in
+    # meta.npz since they name the run; *_eff are what went into the forces.
+    zeta2_eff = zeta2 * P['zeta2_factor']
+    friction = P['friction']
+    friction_eff = friction * P['friction_factor']
+    print(f"  forcing: {P['forcing_note']} -> zeta2_eff={zeta2_eff:g} friction_eff={friction_eff:g}")
+    if P['afriction']:
+        print(f"  WARNING: afriction={P['afriction']:g} is not modelled -- the budget "
+              "will be missing the anisotropic drag")
     tau = info['params'].get('tau', info['params'].get('tau_liquid'))
 
     # The grid spacing the SOLVER's own derivatives use -- not a free choice.
@@ -863,6 +906,8 @@ def run_analysis(
         mu=mu, rho=rho, Gamma=Gamma, Kp=Kp,
         nu=nu, tau=tau if tau is not None else np.nan,
         Cp=Cp, xi=xi, zeta=zeta, zeta2=zeta2,
+        zeta2_eff=zeta2_eff, friction=friction, friction_eff=friction_eff,
+        forcing_note=P['forcing_note'],
         backflow_on=backflow_on, fmt=fmt, dx=h,
         nu_convention=P['nu_convention'],
     )
@@ -903,8 +948,8 @@ def run_analysis(
             i=i, path=path, lx=lx, ly=ly, S=S, kappa=kappa,
             mu=mu, rho=rho, zeta=zeta, h=h,
             wname=wname, r=r, out_dir=out_dir,
-            zeta2=zeta2, Cp=Cp, Kp=Kp, xi=xi, backflow_on=backflow_on,
-            fmt=fmt, rho_const=info['rho_const'],
+            zeta2=zeta2_eff, Cp=Cp, Kp=Kp, xi=xi, backflow_on=backflow_on,
+            fmt=fmt, rho_const=info['rho_const'], friction=friction_eff,
         )
         for i in frame_indices
     ]

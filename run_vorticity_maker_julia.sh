@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=vorticity_j
-#SBATCH --partition=astro2_short
+#SBATCH --partition=astro3_short
 #SBATCH --nodes=1
 #SBATCH --mem=40G
 #SBATCH --account=astro
@@ -10,4 +10,4 @@
 
 NWORKERS=$((SLURM_CPUS_PER_TASK - 1))
 
-srun julia --project=@vorticity --procs=$NWORKERS vorticity_maker_julia.jl
+srun julia --project=@vorticity --procs=$NWORKERS vorticity_maker_julia.jl "$@"

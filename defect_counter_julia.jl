@@ -56,8 +56,11 @@ end
 #basepath = "/lustre/astro/rsx187/LBM_Nematic_SU/polar/pbcscan_gamma2_bfbenjamin/"
 #destpath = "/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/pbcscan_gamma2_bfbenjamin/"
 
-folder = "pbcscan_gamma2_bfgiomi"
-#folder = "pbcscan_gamma2_bfbenjamin"
+#folder = "pbcscan_gamma2_bfgiomi"
+folder = "pbcscan_gamma2_bfbenjamin"
+folder = "pbcscan_gamma2_bfbenjamin_highres"
+folder = "pbcscan_gamma2_bfbenjamin_KQ0"
+#folder = "pbcscan_gamma2_bfbenjamin_proper"
 basepath = "/lustre/astro/rsx187/LBM_Nematic_SU/polar/$(folder)/"
 destpath = "/lustre/astro/rsx187/isolinescalingdata/defect_numbers/polar/$(folder)/"
 

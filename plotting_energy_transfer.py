@@ -22,6 +22,9 @@ Figures (numbered to match the original MATLAB driver):
                   elastic/backflow) with the mean +/- 95% band overlaid.
                   22 is not in the original and is skipped for snapshots
                   written before TauE existed.
+  28           -- the same for TauF, friction dissipation; only drawn when
+                  the run has friction (friction_eff != 0). Friction also
+                  appears as its own curve in 23-26 then.
   17,18,19,20  -- full-domain (non-wavelet) PDFs of velocity, velocity
                   gradient, vorticity, and order, vs a Gaussian fit where
                   the original overlaid one
@@ -130,18 +133,24 @@ def load_combined(out_dir):
     # the pre-existing `test` directory has neither.
     if "elasticsource" in snapshots[0].files:
         combined["elasticsource"] = np.array([snap["elasticsource"] for snap in snapshots])
+    if "frictiondissipation" in snapshots[0].files:
+        combined["frictiondissipation"] = np.array([snap["frictiondissipation"] for snap in snapshots])
     # Time-averaged force spectra (fig 23) and signed work co-spectra (fig 24),
     # one per momentum-equation term.
     for key in [k for k in snapshots[0].files
                 if k.startswith("EF_force_") or k.startswith("EW_force_")]:
         combined[key] = np.mean([snap[key] for snap in snapshots], axis=0)
-    for key in ("zeta", "zeta2", "xi", "Cp", "nu", "tau"):
+    for key in ("zeta", "zeta2", "xi", "Cp", "nu", "tau",
+                "zeta2_eff", "friction", "friction_eff"):
         if key in meta.files:
             combined[key] = float(meta[key])
 
     per_scale = ["E_u", "E_w", "E_q", "uwave", "omegawave", "qwave", "TauV", "Tau", "TauA"]
     if f"TauE_scale1" in snapshots[0].files:
         per_scale.append("TauE")
+    # TauF is identically zero without friction; skip loading it then.
+    if "TauF_scale1" in snapshots[0].files and combined.get("friction_eff", 0.0) != 0.0:
+        per_scale.append("TauF")
     for s in range(1, S + 1):
         for key in per_scale:
             name = f"{key}_scale{s}"
@@ -512,6 +521,7 @@ _CHANNEL_TITLES = {
     "Tau": "convective transfer",
     "TauA": "active injection",
     "TauE": "elastic/backflow transfer",
+    "TauF": "friction dissipation",
 }
 
 def plot_transfer_pdf_contours(combined, save_dir, nint=50):
@@ -531,11 +541,13 @@ def plot_transfer_pdf_contours(combined, save_dir, nint=50):
     nbins_base = [200, 100, 100, 50, 5, 15, 10, 8, 4]
     kappa_len = kappa * length
     # Activity, so a pickle records which run of the zeta2 sweep it came from.
-    activity = {k: combined[k] for k in ("zeta", "zeta2") if k in combined}
+    activity = {k: combined[k] for k in ("zeta", "zeta2", "friction") if k in combined}
 
     channels = [("TauV", 14), ("Tau", 15), ("TauA", 16)]
     if "TauE_scale1" in combined:
         channels.append(("TauE", 22))
+    if "TauF_scale1" in combined:   # only loaded when friction_eff != 0
+        channels.append(("TauF", 28))
 
     figdata = {}
     for key, fignum in channels:
@@ -676,8 +688,15 @@ _FORCE_LABELS = [
     ("conv", r"convective  $\rho\,u\cdot\nabla u$", "tab:green", "-"),
     ("act", r"active  $\zeta_2\,Q\cdot(\nabla\cdot Q)$", "tab:red", "-"),
     ("elas", r"elastic/backflow  $\nabla\cdot\sigma_{el}$", "tab:orange", "-"),
-    ("total", "sum of all four", "k", "--"),
+    ("fric", r"friction  $-\Gamma_f\,u$", "tab:purple", "-"),
+    ("total", "sum of all terms", "k", "--"),
 ]
+
+
+def _is_zero_channel(key, y):
+    """The friction channel is identically zero in frictionless runs; drawing it
+    would only add a dead legend entry (and -inf on a log axis)."""
+    return key == "fric" and not np.any(np.asarray(y))
 
 
 def plot_kinetic_energy_spectrum(combined, save_dir, slopes=((-1, 'k^{-1}'), (-3, 'k^{-3}'))):
@@ -727,7 +746,7 @@ def plot_kinetic_energy_spectrum(combined, save_dir, slopes=((-1, 'k^{-1}'), (-3
     ax.set_xlabel("$k$   (shell index)")
     ax.set_ylabel("$E(k)$")
     title = "kinetic energy spectrum"
-    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2", "friction") if kk in combined}
     if activity:
         title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
     ax.set_title(title)
@@ -786,6 +805,8 @@ def plot_force_spectra(combined, save_dir):
         if name not in combined:
             continue
         y = combined[name][sel]
+        if _is_zero_channel(key, y):
+            continue
         with np.errstate(divide="ignore"):
             ax.loglog(x, y, style, color=color, lw=2 if style == "-" else 1.6, label=label)
         xs[key] = x
@@ -795,7 +816,7 @@ def plot_force_spectra(combined, save_dir):
     ax.set_xlabel(r"$k\,L_\zeta$")
     ax.set_ylabel(r"$E_F(k)$   (force power spectrum)")
     title = "force spectra by term"
-    activity = {k: combined[k] for k in ("zeta", "zeta2") if k in combined}
+    activity = {k: combined[k] for k in ("zeta", "zeta2", "friction") if k in combined}
     if activity:
         title += "  (" + ", ".join(f"{k}={v:g}" for k, v in activity.items()) + ")"
     ax.set_title(title)
@@ -817,6 +838,7 @@ _BALANCE_TERMS = [
     ("visc", r"viscosity  $S^{visc}_k$", "k", "-"),
     ("act", r"activity  $S^{act}_k$", "tab:orange", "-"),
     ("elas", r"elasticity  $S^{el}_k$", "tab:red", "-"),
+    ("fric", r"friction  $S^{fr}_k$", "tab:purple", "-"),
 ]
 
 
@@ -857,7 +879,7 @@ def _balance_curves(combined):
     curves = {}
     for key, label, color, style in _BALANCE_TERMS:
         name = f"EW_force_{key}"
-        if name in combined:
+        if name in combined and not _is_zero_channel(key, combined[name][sel]):
             curves[key] = combined[name][sel]
     return K[sel], curves, sel
 
@@ -896,7 +918,7 @@ def plot_force_work_spectra(combined, save_dir):
     ax.set_xlabel("$k$   (shell index)")
     ax.set_ylabel(r"contribution to $dE_k/dt$")
     title = "Fourier-space energy balance (symlog)"
-    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2", "friction") if kk in combined}
     if activity:
         title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
     ax.set_title(title)
@@ -954,7 +976,7 @@ def plot_energy_balance_linear(combined, save_dir):
     ax.set_xlabel("$k$   (shell index)")
     ax.set_ylabel("Power")
     title = "energy balance in Fourier space"
-    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2", "friction") if kk in combined}
     if activity:
         title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
     ax.set_title(title)
@@ -1014,7 +1036,7 @@ def plot_spectral_flux(combined, save_dir):
     ax.set_xlabel("$k$   (shell index)")
     ax.set_ylabel(r"$\Pi(k) = -\sum_{k'\leq k} S(k')$")
     title = "cumulative spectral flux (plateau = cascade)"
-    activity = {kk: combined[kk] for kk in ("zeta", "zeta2") if kk in combined}
+    activity = {kk: combined[kk] for kk in ("zeta", "zeta2", "friction") if kk in combined}
     if activity:
         title += "  (" + ", ".join(f"{kk}={v:g}" for kk, v in activity.items()) + ")"
     ax.set_title(title)

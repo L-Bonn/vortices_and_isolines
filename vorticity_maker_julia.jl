@@ -75,6 +75,8 @@ end
 
 #folder = "pbcscan_gamma2_bfgiomi"
 folder = "pbcscan_gamma2_bfbenjamin"
+folder = "pbcscan_gamma2_bfbenjamin_highres"
+folder = length(ARGS) > 0 ? ARGS[1] : folder # family can be given on the command line
 basepath = "/lustre/astro/rsx187/LBM_Nematic_SU/polar/$(folder)/"
 destpath = "/lustre/astro/rsx187/isolinescalingdata/vorticitydata/polar/$(folder)/"
 destpathfull = "/lustre/astro/rsx187/isolinescalingdata/fullvorticitydata/polar/$(folder)/"
